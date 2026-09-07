@@ -7,6 +7,7 @@
 #include "gui/ui/Theme.h"
 #include "gui/ui/Widgets.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -206,7 +207,9 @@ bool Application::init() {
     emulatorReset();
     scanPresets();
 
-    // Restore last session if one was saved
+    // Restore last session if one was saved; land on the Machines screen
+    // unless a real machine (a preset) came back.
+    showMachines_ = true;
     {
         const std::string sessionPath = sessionFilePath();
         if (!sessionPath.empty()) {
@@ -215,6 +218,7 @@ bool Application::init() {
                 if (result.hasPreset) {
                     keyMatrixTranspose_ = result.keyMatrixTranspose;
                     rewirePeripherals(result.presetType);
+                    showMachines_ = false;
                 } else {
                     machine_.reset();
                 }
@@ -371,6 +375,12 @@ void Application::render() {
     drawMenuBar();
     drawToolbar();
     drawStatusBar();
+    if (showMachines_) {
+        drawMachines();
+        if (showPresetDialog_) drawPresetDialog();
+        drawModals();
+        return;
+    }
     drawDockSpace();
     if (showScreen_)   drawScreen();
     if (showTerminal_) drawTerminal();
@@ -419,20 +429,7 @@ void Application::drawMenuBar() {
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("New Machine")) {
             confirm("Start a new machine? The current address map and CPU "
-                    "state will be cleared.", [this] {
-                emulatorRunning_ = false;
-                machine_.resetAddressMap();
-                machine_.reset();
-                screenTexW_ = 0; screenTexH_ = 0;
-                disasmLabels_.clear();
-                disasmLabels_[Bus::CHAR_OUT_ADDR] = "CHAR_OUT";
-                disasmViewAddr_  = 0x0000;
-                allowRomEdit_    = false;
-                memColorsDirty_  = true;
-                ui::setAccent(ui::Accent::Custom);
-                activePresetType_.clear();
-                activeMachineName_.clear();
-            });
+                    "state will be cleared.", [this] { newMachine(); });
         }
 
         ImGui::Separator();
@@ -442,19 +439,13 @@ void Application::drawMenuBar() {
 
         ImGui::Separator();
 
+        if (ImGui::MenuItem("Machines...", nullptr, showMachines_))
+            showMachines_ = !showMachines_;
+
         if (ImGui::BeginMenu("Load Preset", !presets_.empty())) {
-            for (int pi = 0; pi < (int)presets_.size(); ++pi) {
-                if (ImGui::MenuItem(presets_[pi].name.c_str())) {
-                    activePresetIdx_    = pi;
-                    showPresetDialog_   = true;
-                    keyMatrixTranspose_ = presets_[pi].keyMatrixTranspose;
-                    presetMsg_.clear();
-                    // Pre-populate ROM path slots for this preset
-                    for (const auto& r : presets_[pi].roms)
-                        if (presetRomPaths_.find(r.key) == presetRomPaths_.end())
-                            presetRomPaths_[r.key] = "";
-                }
-            }
+            for (int pi = 0; pi < (int)presets_.size(); ++pi)
+                if (ImGui::MenuItem(presets_[pi].name.c_str()))
+                    openPresetSetup(pi);
             ImGui::EndMenu();
         }
 
@@ -975,6 +966,16 @@ void Application::saveUIState(const std::string& path) {
     ui["peripheral_images"]  = periphImages;
     ui["drive1541_warp"]     = drive1541_.warpEnabled();
 
+    json presetRoms = json::object();
+    for (const auto& [type, roms] : romPathsByPreset_) {
+        json m = json::object();
+        for (const auto& [key, path] : roms)
+            if (!path.empty()) m[key] = path;
+        if (!m.empty()) presetRoms[type] = m;
+    }
+    ui["preset_roms"]    = presetRoms;
+    ui["recent_configs"] = recentConfigs_;
+
     json bpArray = json::array();
     for (uint16_t addr : breakpoints_)
         bpArray.push_back(addr);
@@ -1018,6 +1019,19 @@ void Application::loadUIState(const std::string& path) {
     disasmFollowPC_  = ui.value("disasm_follow_pc",  disasmFollowPC_);
     memViewFollowPC_ = ui.value("mem_follow_pc",     memViewFollowPC_);
     allowRomEdit_    = ui.value("allow_rom_edit",    allowRomEdit_);
+
+    if (ui.contains("preset_roms") && ui["preset_roms"].is_object()) {
+        for (const auto& [type, roms] : ui["preset_roms"].items())
+            if (roms.is_object())
+                for (const auto& [key, path] : roms.items())
+                    if (path.is_string())
+                        romPathsByPreset_[type][key] = path.get<std::string>();
+    }
+    if (ui.contains("recent_configs") && ui["recent_configs"].is_array()) {
+        recentConfigs_.clear();
+        for (const auto& v : ui["recent_configs"])
+            if (v.is_string()) recentConfigs_.push_back(v.get<std::string>());
+    }
 
     if (ui.contains("device_panels") && ui["device_panels"].is_object()) {
         for (const auto& e : machine_.bus().devices()) {
@@ -1082,29 +1096,61 @@ void Application::saveMachineConfigDialog() {
 
     const auto result = machine_.saveConfig(path, cyclesPerFrame_);
     termPrint(result.message);
+    if (result.ok) pushRecentConfig(path);
 }
 
 void Application::loadMachineConfigDialog() {
     const std::string path = FileDialog::openFile(
         "Load Machine Config", {"json"});
     if (path.empty()) return;
+    loadMachineConfig(path);
+}
 
+void Application::loadMachineConfig(const std::string& path) {
     const auto result = machine_.loadConfig(path);
     termPrint(result.message);
+    if (!result.ok) { showError(result.message); return; }
 
-    if (result.ok) {
-        if (result.hasPreset) {
-            // Preset configs rebuild the machine internally — no extra reset needed.
-            keyMatrixTranspose_ = result.keyMatrixTranspose;
-        } else {
-            machine_.reset();
-        }
-        if (result.cyclesPerFrame > 0)
-            cyclesPerFrame_ = result.cyclesPerFrame;
-        cycleCount_      = 0;
-        emulatorRunning_ = false;
-        termPrint(machine_.cpu().stateString());
+    if (result.hasPreset) {
+        // Preset configs rebuild the machine internally — no extra reset needed.
+        keyMatrixTranspose_ = result.keyMatrixTranspose;
+        screenTexW_ = screenTexH_ = 0;
+        rewirePeripherals(result.presetType);
+    } else {
+        machine_.reset();
+        rewirePeripherals("");
     }
+    if (result.cyclesPerFrame > 0)
+        cyclesPerFrame_ = result.cyclesPerFrame;
+    cycleCount_      = 0;
+    emulatorRunning_ = false;
+    memColorsDirty_  = true;
+    termPrint(machine_.cpu().stateString());
+    pushRecentConfig(path);
+    showMachines_ = false;
+}
+
+void Application::newMachine() {
+    emulatorRunning_ = false;
+    machine_.resetAddressMap();
+    machine_.reset();
+    screenTexW_ = 0; screenTexH_ = 0;
+    disasmLabels_.clear();
+    disasmLabels_[Bus::CHAR_OUT_ADDR] = "CHAR_OUT";
+    disasmViewAddr_  = 0x0000;
+    allowRomEdit_    = false;
+    memColorsDirty_  = true;
+    cycleCount_      = 0;
+    rewirePeripherals("");   // clears peripherals, name, sets custom accent
+    showMachines_    = false;
+}
+
+void Application::pushRecentConfig(const std::string& path) {
+    recentConfigs_.erase(
+        std::remove(recentConfigs_.begin(), recentConfigs_.end(), path),
+        recentConfigs_.end());
+    recentConfigs_.insert(recentConfigs_.begin(), path);
+    if (recentConfigs_.size() > 6) recentConfigs_.resize(6);
 }
 
 // ---------------------------------------------------------------------------

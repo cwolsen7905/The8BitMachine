@@ -124,7 +124,15 @@ private:
     std::vector<PresetInfo>              presets_;
     int                                  activePresetIdx_  = -1;  // preset being configured
     bool                                 showPresetDialog_ = false;
-    std::unordered_map<std::string, std::string> presetRomPaths_;  // key → file path
+    // ROM file paths remembered per preset type: presetType → (rom key → path).
+    // Persisted in the session so a machine whose ROMs were supplied once can
+    // be powered on again from the Machines screen without re-browsing.
+    std::unordered_map<std::string,
+        std::unordered_map<std::string, std::string>> romPathsByPreset_;
+
+    // Machines launch screen
+    bool                     showMachines_ = false;
+    std::vector<std::string> recentConfigs_;   // most recent first, max 6
 
     // -----------------------------------------------------------------------
     // UI visibility toggles
@@ -245,11 +253,21 @@ private:
     void processEvents();
     void render();
 
+    static constexpr float kToolbarH = 44.0f;
+    static constexpr float kStatusH  = 26.0f;
+
     struct SpeedPreset { const char* label; int cycles; };
     static const SpeedPreset kSpeedPresets[];
     static const int         kSpeedPresetCount;
 
     void drawMenuBar();
+    void drawMachines();                        // launch screen over the dock area
+    bool presetRomsReady(const PresetInfo& p) const;
+    void powerOnPreset(int presetIdx);
+    void openPresetSetup(int presetIdx);
+    void loadMachineConfig(const std::string& path);
+    void newMachine();          // blank default map, custom accent
+    void pushRecentConfig(const std::string& path);
     void drawToolbar();
     void drawStatusBar();
     void drawDockSpace();
@@ -299,7 +317,7 @@ private:
     void        saveUIState(const std::string& path);
     void        loadUIState(const std::string& path);
     void drawPresetDialog();
-    void buildActivePreset();
+    bool buildActivePreset();   // true when the machine was built
     void injectC64KeyMatrix(const char* title, bool* open);
     void injectSpectrumKeyMatrix(const char* title, bool* open);
 

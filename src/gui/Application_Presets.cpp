@@ -162,7 +162,7 @@ void Application::drawPresetDialog() {
     // ROM browse rows — one per entry in preset.roms
     bool allReady = true;
     for (const auto& rom : preset.roms) {
-        std::string& path = presetRomPaths_[rom.key];
+        std::string& path = romPathsByPreset_[preset.presetType][rom.key];
         if (path.empty()) allReady = false;
 
         ImGui::TextUnformatted(rom.label.c_str());
@@ -224,8 +224,8 @@ void Application::drawPresetDialog() {
 // buildActivePreset — dispatches to the right C++ builder via kPresetDrivers
 // ---------------------------------------------------------------------------
 
-void Application::buildActivePreset() {
-    if (activePresetIdx_ < 0 || activePresetIdx_ >= (int)presets_.size()) return;
+bool Application::buildActivePreset() {
+    if (activePresetIdx_ < 0 || activePresetIdx_ >= (int)presets_.size()) return false;
     const PresetInfo& preset = presets_[activePresetIdx_];
 
     const PresetDriver* driver = nullptr;
@@ -234,13 +234,13 @@ void Application::buildActivePreset() {
 
     if (!driver) {
         presetMsg_ = "[Preset] Unknown preset type: " + preset.presetType;
-        return;
+        return false;
     }
 
     if (driver->resetScreenTex)
         screenTexW_ = screenTexH_ = 0;
 
-    MachineConfigResult result = driver->build(machine_, presetRomPaths_, keyMatrixTranspose_);
+    MachineConfigResult result = driver->build(machine_, romPathsByPreset_[preset.presetType], keyMatrixTranspose_);
 
     presetMsg_ = result.message;
     if (result.ok) {
@@ -259,7 +259,9 @@ void Application::buildActivePreset() {
         termPrint(result.message);
         termPrint(machine_.cpu().stateString());
         showPresetDialog_ = false;
+        showMachines_     = false;
     }
+    return result.ok;
 }
 
 // ---------------------------------------------------------------------------

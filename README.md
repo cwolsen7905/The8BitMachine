@@ -54,6 +54,7 @@ Zilog Z80:
 
 ### GUI
 - Dockable panel layout (Dear ImGui docking branch)
+- **Machines screen** — the launch screen: a card per bundled preset with ROM readiness and a one-click **Power On** once its ROMs have been supplied (paths remembered per preset in the session), a **Design your own** card, and a **Recent** row of saved machine configs. Opens at launch unless a preset was restored; the Machines toolbar button brings it back any time
 - **Shell** — a toolbar under the menu bar (machine name, Power / Run / Pause / Step, speed, Warp on C64, keyboard-capture indicator, Fullscreen) and a status bar along the bottom (effective MHz, cycles, PC, run state, mounted media). **F11** (or **Ctrl+Shift+F**) toggles a fullscreen view that shows only the screen, integer-scaled
 - **Theme and fonts** — one dark theme defined in `src/gui/ui/Theme.h`; the accent colour follows the active machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds). Bundled OFL fonts: Chakra Petch for UI text, IBM Plex Mono for registers, hex and disassembly. Shared drawing helpers in `src/gui/ui/Widgets.h` keep hex formatting and status colours consistent across every panel. A redesign toward a Desk / Command Center layout is in progress; see `docs/ui-redesign-plan.md`
 - Standard menu bar — File / Emulator / View / Debug / Help
@@ -70,7 +71,7 @@ Zilog Z80:
 - **ROM loading** (File → Load ROM) — native file dialog (macOS, Linux, Windows); supports raw `.bin` and Commodore `.prg`; resets CPU and jumps disassembler to load address
 - **Keyboard capture** — follows focus: click the Screen panel and SDL key events go to `Machine::keyEvent()`; focusing another panel or pressing **Ctrl+Shift+K** releases and calls `Machine::clearKeys()`. Escape reaches the machine. Each preset wires its own handler (C64 → CIA1 matrix, Spectrum → ULA matrix); generic machines receive no key events until a handler is wired
 - **Machine config save / load** (File → Save / Load Machine Config) — persists the address-space wiring as a JSON file so machines can be recalled and shared; `cycles_per_frame` is written/read so emulator speed is restored automatically
-- **Bundled JSON presets** (File → Load Preset) — `presets/` folder next to the executable is scanned at startup; each `.json` file appears as a submenu entry; a generic ROM picker dialog collects the required ROM images and builds the machine; C64 preset auto-sets ~1 MHz clock speed
+- **Bundled JSON presets** (Machines screen, or File → Load Preset) — `presets/` folder next to the executable is scanned at startup; each `.json` file becomes a card on the Machines screen and a submenu entry; a generic ROM picker dialog collects the required ROM images the first time and the paths are remembered per preset; C64 preset auto-sets ~1 MHz clock speed
 - **C64IOSpace as designer device** — the C64 I/O dispatcher appears in the Machine Designer Add Device dropdown (`C64 I/O Space`) so custom machines can mount it manually
 
 ### Emulator core

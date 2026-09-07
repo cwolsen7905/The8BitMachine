@@ -13,9 +13,6 @@
 
 namespace {
 
-constexpr float kToolbarH   = 44.0f;
-constexpr float kStatusH    = 26.0f;
-
 constexpr ImGuiWindowFlags kBarFlags =
     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
     ImGuiWindowFlags_NoMove       | ImGuiWindowFlags_NoSavedSettings |
@@ -123,6 +120,15 @@ void Application::drawToolbar() {
     const ui::Palette& t = ui::theme();
 
     ImGui::SetCursorPosY((kToolbarH - 30.0f) * 0.5f);
+
+    // Machines screen -------------------------------------------------------
+    if (showMachines_) {
+        ImGui::PushStyleColor(ImGuiCol_Button, t.tintSelect);
+        ImGui::PushStyleColor(ImGuiCol_Text,   t.accent);
+    }
+    if (toolButton("Machines")) showMachines_ = !showMachines_;
+    if (showMachines_) ImGui::PopStyleColor(2);
+    vSeparator();
 
     // Machine identity ------------------------------------------------------
     ui::StatusDot(t.accent, 4.0f);
