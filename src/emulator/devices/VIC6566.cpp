@@ -2,6 +2,7 @@
 #include "emulator/devices/CharROM.h"
 #include "emulator/core/Bus.h"
 #include <imgui.h>
+#include "gui/ui/Widgets.h"
 
 #include <cstring>
 #include <sstream>
@@ -199,10 +200,12 @@ void VIC6566::drawPanel(const char* title, bool* open) {
             (unsigned)reg_[REG_CR1],
             (unsigned)reg_[REG_CR2],
             (unsigned)reg_[REG_MPTR]);
-        if (den)  { ImGui::SameLine(); ImGui::TextColored({0.2f,1,0.3f,1}, "DEN"); }
-        if (bm)   { ImGui::SameLine(); ImGui::TextColored({1,0.8f,0.2f,1}, "BM"); }
-        if (ecm)  { ImGui::SameLine(); ImGui::TextColored({1,0.8f,0.2f,1}, "ECM"); }
-        if (mcm)  { ImGui::SameLine(); ImGui::TextColored({1,0.8f,0.2f,1}, "MCM"); }
+        ImGui::SameLine();
+        ui::FlagBit("DEN", den);
+        ui::ModeBit("BM",  bm);
+        ui::ModeBit("ECM", ecm);
+        ui::ModeBit("MCM", mcm);
+        ImGui::NewLine();
     }
 
     ImGui::End();

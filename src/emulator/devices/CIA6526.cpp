@@ -1,5 +1,6 @@
 #include "emulator/devices/CIA6526.h"
 #include <imgui.h>
+#include "gui/ui/Widgets.h"
 #include <cstring>
 #include <sstream>
 #include <iomanip>
@@ -499,11 +500,7 @@ void CIA6526::drawPanel(const char* title, bool* open) {
     if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
 
     // Helper: coloured bit indicator
-    auto bitLabel = [](const char* label, bool set) {
-        if (set) ImGui::TextColored({ 0.2f, 1.0f, 0.3f, 1.0f }, "%s", label);
-        else     ImGui::TextDisabled("%s", label);
-        ImGui::SameLine();
-    };
+    auto bitLabel = [](const char* label, bool set) { ui::FlagBit(label, set, -1.0f); };
 
     if (ImGui::CollapsingHeader("Timer A", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Text("Counter  $%04X    Latch $%04X",
@@ -573,7 +570,7 @@ void CIA6526::drawPanel(const char* title, bool* open) {
         ImGui::Text("Current  PRA $%02X  ->  PRB $%02X", (unsigned)pra_, (unsigned)scanPRB);
         ImGui::Text("Last     PRA $%02X  ->  PRB $%02X", (unsigned)lastScanPRA_, (unsigned)lastScanPRB_);
         if (lastActivePRB_ != 0xFF)
-            ImGui::TextColored({0.2f, 1.0f, 0.3f, 1.0f},
+            ImGui::TextColored(ui::theme().ok,
                 "Key hit PRA $%02X  ->  PRB $%02X", (unsigned)lastActivePRA_, (unsigned)lastActivePRB_);
         else
             ImGui::TextDisabled("Key hit  (none yet)");
@@ -590,14 +587,14 @@ void CIA6526::drawPanel(const char* title, bool* open) {
         for (int col = 0; col < 8; ++col) {
             bool scanned = !(pra_ & (1 << col));
             if (scanned)
-                ImGui::TextColored({1.0f, 0.8f, 0.2f, 1.0f}, "c%d ", col);
+                ImGui::TextColored(ui::theme().warn, "c%d ", col);
             else
                 ImGui::TextDisabled("c%d ", col);
             for (int row = 0; row < 8; ++row) {
                 ImGui::SameLine();
                 bool pressed = !(keyMatrix_[col] & (1 << row));
                 if (pressed)
-                    ImGui::TextColored({0.2f, 1.0f, 0.3f, 1.0f}, "  * ");
+                    ImGui::TextColored(ui::theme().ok, "  * ");
                 else
                     ImGui::TextDisabled("  . ");
             }

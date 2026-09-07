@@ -54,6 +54,7 @@ Zilog Z80:
 
 ### GUI
 - Dockable panel layout (Dear ImGui docking branch)
+- **Theme and fonts** — one dark theme defined in `src/gui/ui/Theme.h`; the accent colour follows the active machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds). Bundled OFL fonts: Chakra Petch for UI text, IBM Plex Mono for registers, hex and disassembly. Shared drawing helpers in `src/gui/ui/Widgets.h` keep hex formatting and status colours consistent across every panel. A redesign toward a Desk / Command Center layout is in progress; see `docs/ui-redesign-plan.md`
 - Standard menu bar — File / Emulator / View / Debug / Help
 - **Screen panel** — live framebuffer display; dimensions switch dynamically when the preset changes (400×280 for C64/VIC, 352×272 for ZX Spectrum/ULA); C64: 320×200 active area + 40 px border, character mode with embedded font, color RAM, fine scroll; Spectrum: 256×192 active area + 48 px / 40 px border, pixel+attribute rendering with flash, 16-colour palette (normal + bright)
 - **Terminal panel** — green-on-black scrollable log with command input
@@ -284,4 +285,6 @@ Device instances are owned by `Machine`.  The default map is:
 | [nativefiledialog-extended](https://github.com/btzy/nativefiledialog-extended) | v1.2.1 | CMake FetchContent |
 | OpenGL | 3.3 core | System |
 | [nlohmann/json](https://github.com/nlohmann/json) | v3.11.3 | CMake FetchContent |
+| [Chakra Petch](https://github.com/cadsondemak/chakra-petch) | OFL 1.1 | Bundled in `assets/fonts/` |
+| [IBM Plex Mono](https://github.com/IBM/plex) | OFL 1.1 | Bundled in `assets/fonts/` |
 | [cc65](https://cc65.github.io) (ca65/ld65) | ≥ 2.19 | System package manager (optional) |

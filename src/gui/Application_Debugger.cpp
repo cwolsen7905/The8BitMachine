@@ -1,5 +1,7 @@
 #include "Application.h"
 #include "emulator/cpu/Disassembler.h"
+#include "gui/ui/Theme.h"
+#include "gui/ui/Widgets.h"
 
 #include <algorithm>
 #include <cstring>
@@ -165,7 +167,9 @@ void Application::drawDisassembler() {
         ImGuiTableFlags_ScrollY         |
         ImGuiTableFlags_SizingFixedFit;
 
+    ui::PushMono();
     if (!ImGui::BeginTable("##disasm", 3, tflags)) {
+        ImGui::PopFont();
         ImGui::End();
         return;
     }
@@ -184,7 +188,7 @@ void Application::drawDisassembler() {
 
         if (hasBP)
             ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
-                                   IM_COL32(90, 20, 20, 255));
+                                   ui::u32(ui::theme().tintErr));
 
         ImGui::TableSetColumnIndex(0);
         ImGui::PushID(line.addr);
@@ -199,11 +203,11 @@ void Application::drawDisassembler() {
         ImGui::PopID();
 
         if (isPC && hasBP)
-            ImGui::TextColored({ 1.0f, 0.3f, 0.3f, 1.0f }, "►$%04X", line.addr);
+            ImGui::TextColored(ui::theme().err, "►$%04X", line.addr);
         else if (isPC)
-            ImGui::TextColored({ 0.2f, 1.0f, 0.4f, 1.0f }, "► $%04X", line.addr);
+            ImGui::TextColored(ui::theme().accent, "► $%04X", line.addr);
         else if (hasBP)
-            ImGui::TextColored({ 1.0f, 0.3f, 0.3f, 1.0f }, "● $%04X", line.addr);
+            ImGui::TextColored(ui::theme().err, "● $%04X", line.addr);
         else
             ImGui::TextDisabled("  $%04X", line.addr);
 
@@ -217,17 +221,17 @@ void Application::drawDisassembler() {
                 pos += 2;
             }
             if (isPC)
-                ImGui::TextColored({ 0.2f, 1.0f, 0.4f, 1.0f }, "%s", byteBuf);
+                ImGui::TextColored(ui::theme().accent, "%s", byteBuf);
             else
                 ImGui::TextDisabled("%s", byteBuf);
         }
 
         ImGui::TableSetColumnIndex(2);
         if (isPC) {
-            ImGui::TextColored({ 1.0f, 1.0f, 0.3f, 1.0f }, "%s", line.mnemonic.c_str());
+            ImGui::TextColored(ui::theme().accent, "%s", line.mnemonic.c_str());
             if (!line.operand.empty()) {
                 ImGui::SameLine(0.0f, 6.0f);
-                ImGui::TextColored({ 0.2f, 1.0f, 0.4f, 1.0f }, "%s", line.operand.c_str());
+                ImGui::TextColored(ui::theme().accent, "%s", line.operand.c_str());
             }
         } else {
             ImGui::Text("%s", line.mnemonic.c_str());
@@ -255,6 +259,7 @@ void Application::drawDisassembler() {
     }
 
     ImGui::EndTable();
+    ImGui::PopFont();
     ImGui::End();
 }
 
@@ -276,7 +281,7 @@ void Application::drawMemoryViewer() {
 
         // ROM edit toggle
         if (allowRomEdit_)
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.25f, 0.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, ui::theme().tintWarn);
         if (ImGui::SmallButton(allowRomEdit_ ? "ROM: Editable" : "ROM: Read-Only")) {
             allowRomEdit_ = !allowRomEdit_;
             machine_.setRomsWritable(allowRomEdit_);
@@ -286,22 +291,24 @@ void Application::drawMemoryViewer() {
         ImGui::SameLine(0.0f, 20.0f);
 
         // Colour legend
-        ImGui::ColorButton("##rom_legend",  {0.39f, 0.16f, 0.0f, 0.9f},
+        ImGui::ColorButton("##rom_legend",  ui::theme().tintRom,
             ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, {10,10});
         ImGui::SameLine(0.0f, 3.0f); ImGui::TextDisabled("ROM");
         ImGui::SameLine(0.0f, 10.0f);
-        ImGui::ColorButton("##io_legend",   {0.0f, 0.12f, 0.39f, 0.9f},
+        ImGui::ColorButton("##io_legend",   ui::theme().tintIo,
             ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, {10,10});
         ImGui::SameLine(0.0f, 3.0f); ImGui::TextDisabled("I/O");
         ImGui::SameLine(0.0f, 10.0f);
-        ImGui::ColorButton("##pc_legend",   {1.0f, 1.0f, 0.2f, 0.9f},
+        ImGui::ColorButton("##pc_legend",   ui::theme().tintPc,
             ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, {10,10});
         ImGui::SameLine(0.0f, 3.0f); ImGui::TextDisabled("PC");
 
         ImGui::Separator();
         if (memViewFollowPC_)
             memEditor_.GotoAddrAndHighlight(pc, pc);
+        ui::PushMono();
         memEditor_.DrawContents(nullptr, 0x10000);
+        ImGui::PopFont();
     }
     ImGui::End();
 }
@@ -321,13 +328,13 @@ void Application::rebuildMemRegionColors() {
 
         ImU32 color = 0;
         if (!name) {
-            color = IM_COL32(0, 30, 100, 90);  // CHAR_OUT sentinel → I/O blue
+            color = ui::u32(ui::theme().tintIo);   // CHAR_OUT sentinel → I/O
         } else if (std::strcmp(name, "ROM") == 0) {
-            color = IM_COL32(100, 40, 0, 90);  // ROM → amber
+            color = ui::u32(ui::theme().tintRom);  // ROM → amber
         } else if (std::strcmp(name, "RAM") == 0 || std::strcmp(name, "Memory") == 0) {
             color = 0;                          // RAM → no tint
         } else {
-            color = IM_COL32(0, 30, 100, 90);  // everything else → I/O blue
+            color = ui::u32(ui::theme().tintIo);   // everything else → I/O
         }
 
         for (uint32_t a = entry.start; a <= entry.end; ++a)

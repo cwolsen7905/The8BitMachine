@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <fstream>
 #include <imgui.h>
+#include "gui/ui/Widgets.h"
 
 // ---------------------------------------------------------------------------
 void DiskII::reset() {
@@ -211,7 +212,7 @@ void DiskII::drawPanel(const char* title, bool* open) {
 
     if (!mountError_.empty()) {
         ImGui::Separator();
-        ImGui::TextColored({1.0f, 0.3f, 0.3f, 1.0f}, "Error: %s", mountError_.c_str());
+        ImGui::TextColored(ui::theme().err, "Error: %s", mountError_.c_str());
     }
 
     ImGui::End();

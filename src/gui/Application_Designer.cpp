@@ -1,5 +1,7 @@
 #include "Application.h"
 #include "gui/FileDialog.h"
+#include "gui/ui/Theme.h"
+#include "gui/ui/Widgets.h"
 
 #include <cstring>
 #include <fstream>
@@ -59,7 +61,7 @@ void Application::drawMachineDesigner() {
 // ---------------------------------------------------------------------------
 
 void Application::drawDesignerCpuSection() {
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "CPU");
+    ui::SectionHeader("CPU");
     ImGui::SameLine(80.0f);
     const char* cpuNames[] = { "MOS 8502", "MOS 6510", "WDC 65C02", "Zilog Z80" };
     const char* currentCPU = machine_.cpu().cpuName();
@@ -79,7 +81,7 @@ void Application::drawDesignerCpuSection() {
 // ---------------------------------------------------------------------------
 
 void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& moveTo) {
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Address Space");
+    ui::SectionHeader("Address Space");
     if (ImGui::SmallButton("Sort by Address"))
         machine_.bus().sortByAddress();
     ImGui::SameLine();
@@ -100,14 +102,14 @@ void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& mo
         if (e.start == 0x0000 && e.end == 0xFFFF)
             hasCatchAll = true;
         if (e.start > e.end) {
-            rowWarns[i] = { ImGui::GetColorU32(ImVec4(0.85f, 0.2f, 0.2f, 0.35f)),
+            rowWarns[i] = { ui::u32(ui::theme().tintErr),
                             "Invalid range: Start > End" };
             continue;
         }
         for (int j = 0; j < i; ++j) {
             const auto& p = allDevs[j];
             if (p.start <= p.end && p.start <= e.start && p.end >= e.end) {
-                rowWarns[i] = { ImGui::GetColorU32(ImVec4(0.85f, 0.55f, 0.1f, 0.35f)),
+                rowWarns[i] = { ui::u32(ui::theme().tintWarn),
                                 "Unreachable: fully shadowed by a higher-priority entry" };
                 break;
             }
@@ -137,7 +139,7 @@ void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& mo
             // col 0: drag handle + warning tooltip
             ImGui::TableSetColumnIndex(0);
             ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(0,0,0,0));
-            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.4f,0.4f,0.4f,0.3f));
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ui::theme().controlHover);
             ImGui::Selectable("=", false, 0, ImVec2(12.0f, 0.0f));
             ImGui::PopStyleColor(2);
             if (rowWarns[i].msg && ImGui::IsItemHovered())
@@ -174,7 +176,7 @@ void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& mo
                     const bool invalid  = !validHex || ns > ne;
 
                     if (invalid)
-                        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.55f, 0.1f, 0.1f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_FrameBg, ui::theme().tintErr);
 
                     ImGui::SetNextItemWidth(52.0f);
                     constexpr ImGuiInputTextFlags kEditFlags =
@@ -218,9 +220,8 @@ void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& mo
                         std::snprintf(buf, sizeof(buf), "$%04X", (unsigned)val);
 
                     if (hasInvalid)
-                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
-                        ImVec4(0.26f, 0.59f, 0.98f, 0.25f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ui::theme().err);
+                    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ui::theme().tintSelect);
                     if (ImGui::Selectable(buf, false,
                             ImGuiSelectableFlags_None, ImVec2(52.0f, 0.0f))) {
                         designerEditRow_   = i;
@@ -277,8 +278,7 @@ void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& mo
     }
 
     if (!hasCatchAll)
-        ImGui::TextColored({ 1.0f, 0.85f, 0.2f, 1.0f },
-            "No catch-all entry ($0000-$FFFF) -- unmapped reads return $FF");
+        ui::TextWarn("No catch-all entry ($0000-$FFFF) -- unmapped reads return $FF");
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +297,7 @@ void Application::drawDesignerContainedDevices() {
 
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Contained Devices");
+    ui::SectionHeader("Contained Devices");
     ImGui::SameLine();
     ImGui::TextDisabled("(via container — read only)");
     ImGui::Spacing();
@@ -328,7 +328,7 @@ void Application::drawDesignerContainedDevices() {
 void Application::drawDesignerAddDevice() {
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Add Device");
+    ui::SectionHeader("Add Device");
     ImGui::Spacing();
 
     const int prevIdx = designerAddDevIdx_;
@@ -378,7 +378,7 @@ void Application::drawDesignerAddDevice() {
 
     if (!designerAddError_.empty()) {
         ImGui::SameLine();
-        ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", designerAddError_.c_str());
+        ui::TextErr(designerAddError_.c_str());
     }
 }
 
@@ -387,7 +387,7 @@ void Application::drawDesignerAddDevice() {
 void Application::drawDesignerLoadRom() {
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Load ROM File");
+    ui::SectionHeader("Load ROM File");
     ImGui::Spacing();
 
     if (designerRomStart_[0] == '\0')
@@ -453,10 +453,7 @@ void Application::drawDesignerLoadRom() {
 
     if (!designerRomMsg_.empty()) {
         ImGui::SameLine();
-        if (designerRomMsg_.isErr)
-            ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", designerRomMsg_.text.c_str());
-        else
-            ImGui::TextColored({ 0.4f, 1.0f, 0.4f, 1.0f }, "%s", designerRomMsg_.text.c_str());
+        ui::StatusText(designerRomMsg_.text, designerRomMsg_.isErr);
     }
 }
 
@@ -465,7 +462,7 @@ void Application::drawDesignerLoadRom() {
 void Application::drawDesignerAddBankedRam() {
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Add Banked RAM");
+    ui::SectionHeader("Add Banked RAM");
     ImGui::Spacing();
 
     if (designerBankStart_[0]   == '\0') std::strncpy(designerBankStart_,   "8000", 5);
@@ -523,10 +520,7 @@ void Application::drawDesignerAddBankedRam() {
 
     if (!designerBankMsg_.empty()) {
         ImGui::SameLine();
-        if (designerBankMsg_.isErr)
-            ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", designerBankMsg_.text.c_str());
-        else
-            ImGui::TextColored({ 0.4f, 1.0f, 0.4f, 1.0f }, "%s", designerBankMsg_.text.c_str());
+        ui::StatusText(designerBankMsg_.text, designerBankMsg_.isErr);
     }
 }
 
@@ -535,7 +529,7 @@ void Application::drawDesignerAddBankedRam() {
 void Application::drawDesignerAddSwitchableRegion() {
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Add Switchable Region");
+    ui::SectionHeader("Add Switchable Region");
     ImGui::SameLine();
     ImGui::TextDisabled("(?)");
     if (ImGui::IsItemHovered())
@@ -580,10 +574,7 @@ void Application::drawDesignerAddSwitchableRegion() {
 
     if (!designerSRMsg_.empty()) {
         ImGui::SameLine();
-        if (designerSRMsg_.isErr)
-            ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", designerSRMsg_.text.c_str());
-        else
-            ImGui::TextColored({ 0.4f, 1.0f, 0.4f, 1.0f }, "%s", designerSRMsg_.text.c_str());
+        ui::StatusText(designerSRMsg_.text, designerSRMsg_.isErr);
     }
 }
 
@@ -592,7 +583,7 @@ void Application::drawDesignerAddSwitchableRegion() {
 void Application::drawDesignerAddBankController() {
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored({ 0.4f, 0.8f, 1.0f, 1.0f }, "Add Bank Controller");
+    ui::SectionHeader("Add Bank Controller");
     ImGui::SameLine();
     ImGui::TextDisabled("(?)");
     if (ImGui::IsItemHovered())
@@ -628,10 +619,7 @@ void Application::drawDesignerAddBankController() {
 
     if (!designerBCMsg_.empty()) {
         ImGui::SameLine();
-        if (designerBCMsg_.isErr)
-            ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", designerBCMsg_.text.c_str());
-        else
-            ImGui::TextColored({ 0.4f, 1.0f, 0.4f, 1.0f }, "%s", designerBCMsg_.text.c_str());
+        ui::StatusText(designerBCMsg_.text, designerBCMsg_.isErr);
     }
 }
 
@@ -645,13 +633,15 @@ Application::KeyCellEvent Application::drawKeyCell(
     const char* label, const std::string& idSuffix,
     bool held, bool isLast, const ImVec2& size)
 {
-    ImVec4 bg = held   ? ImVec4(0.1f,0.7f,0.2f,0.6f)
-              : isLast ? ImVec4(0.2f,0.4f,0.8f,0.4f)
-                       : ImVec4(0.15f,0.15f,0.15f,1.0f);
-    ImVec4 fg = (held || isLast) ? ImVec4(1,1,1,1) : ImVec4(0.6f,0.6f,0.6f,1.0f);
+    const ui::Palette& t = ui::theme();
+    const ImVec4 heldBg = { t.ok.x, t.ok.y, t.ok.z, 0.55f };
+    ImVec4 bg = held   ? heldBg
+              : isLast ? t.tintSelect
+                       : t.control;
+    ImVec4 fg = (held || isLast) ? t.text : t.textMuted;
     ImGui::PushStyleColor(ImGuiCol_Button,        bg);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.1f,0.7f,0.2f,0.8f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  heldBg);
     ImGui::PushStyleColor(ImGuiCol_Text,          fg);
     ImGui::Button((std::string(label) + idSuffix).c_str(), size);
     ImGui::PopStyleColor(4);

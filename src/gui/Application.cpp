@@ -4,6 +4,8 @@
 #include "emulator/devices/SID6581.h"
 #include "emulator/devices/VIC6566.h"
 #include "gui/FileDialog.h"
+#include "gui/ui/Theme.h"
+#include "gui/ui/Widgets.h"
 
 #include <fstream>
 #include <iomanip>
@@ -43,7 +45,7 @@ Application::Application() {
     memEditor_.BgColorFn = [](const ImU8* /*mem*/, size_t off, void* ud) -> ImU32 {
         auto* app = static_cast<Application*>(ud);
         const uint16_t addr = static_cast<uint16_t>(off);
-        if (addr == app->machine_.cpu().getPC()) return IM_COL32(255, 255, 50, 80);
+        if (addr == app->machine_.cpu().getPC()) return ui::u32(ui::theme().tintPc);
         return app->memRegionColors_[addr];
     };
 
@@ -137,13 +139,18 @@ bool Application::init() {
     }
     io.IniFilename = imguiIniPath_.c_str();
 
-    ImGui::StyleColorsDark();
+    ui::applyTheme();
 
-    ImGuiStyle& style       = ImGui::GetStyle();
-    style.WindowRounding    = 4.0f;
-    style.FrameRounding     = 2.0f;
-    style.ScrollbarRounding = 2.0f;
-    style.TabRounding       = 2.0f;
+    // Bundled fonts, rasterised at the framebuffer scale so HiDPI stays crisp.
+    {
+        int winW = 1, fbW = 1;
+        SDL_GetWindowSize(window_, &winW, nullptr);
+        SDL_GL_GetDrawableSize(window_, &fbW, nullptr);
+        const float dpiScale = (winW > 0) ? float(fbW) / float(winW) : 1.0f;
+        char* base = SDL_GetBasePath();
+        ui::loadFonts(base ? base : "", dpiScale);
+        if (base) SDL_free(base);
+    }
 
     ImGui_ImplSDL2_InitForOpenGL(window_, glContext_);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -240,7 +247,7 @@ void Application::run() {
         ImGui::Render();
         const ImGuiIO& io = ImGui::GetIO();
         glViewport(0, 0, static_cast<int>(io.DisplaySize.x), static_cast<int>(io.DisplaySize.y));
-        glClearColor(0.08f, 0.08f, 0.08f, 1.0f);
+        { const ImVec4& bg = ui::theme().bg; glClearColor(bg.x, bg.y, bg.z, 1.0f); }
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window_);
@@ -405,6 +412,7 @@ void Application::drawMenuBar() {
                 disasmViewAddr_  = 0x0000;
                 allowRomEdit_    = false;
                 memColorsDirty_  = true;
+                ui::setAccent(ui::Accent::Custom);
             });
         }
 
@@ -600,8 +608,8 @@ void Application::drawScreen() {
     if (keyboardCaptured_) {
         const ImVec2 p0 = ImGui::GetItemRectMin();
         const ImVec2 p1 = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddRect(p0, p1, IM_COL32(0, 255, 80, 220), 0.0f, 0, 2.5f);
-        ImGui::TextColored({0.0f, 1.0f, 0.3f, 1.0f}, "KEYBOARD ACTIVE  (Esc to release)");
+        ImGui::GetWindowDrawList()->AddRect(p0, p1, ui::u32(ui::theme().ok), 0.0f, 0, 2.5f);
+        ui::TextOk("KEYBOARD ACTIVE  (Esc to release)");
     } else {
         ImGui::TextDisabled("Click screen to capture keyboard");
     }
@@ -622,9 +630,11 @@ void Application::drawTerminal() {
     ImGui::BeginChild("##output", { 0.0f, -footerH }, false,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 1.0f, 0.4f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::theme().ok);
+    ui::PushMono();
     for (const auto& line : termLines_)
         ImGui::TextUnformatted(line.c_str());
+    ImGui::PopFont();
     ImGui::PopStyleColor();
 
     if (termScrollToBottom_) {
@@ -662,6 +672,7 @@ void Application::drawCpuState() {
 
     ImGui::TextUnformatted(cpu.cpuName());
     ImGui::Separator();
+    ui::PushMono();
 
     ImGui::Text("PC   $%04X", (unsigned)cpu.getPC());
     ImGui::Text("A    $%02X    (%3d)", (unsigned)cpu.regA(), (unsigned)cpu.regA());
@@ -671,11 +682,7 @@ void Application::drawCpuState() {
     ImGui::Text("P    $%02X", (unsigned)p);
     ImGui::Separator();
 
-    auto flagCell = [&](const char* name, bool set) {
-        if (set) ImGui::TextColored({ 0.0f, 1.0f, 0.4f, 1.0f }, "%s", name);
-        else     ImGui::TextDisabled("%s", name);
-        ImGui::SameLine(0.0f, 4.0f);
-    };
+    auto flagCell = [&](const char* name, bool set) { ui::FlagBit(name, set); };
 
     ImGui::TextUnformatted("Flags  ");
     ImGui::SameLine(0.0f, 0.0f);
@@ -690,7 +697,7 @@ void Application::drawCpuState() {
 
     ImGui::Separator();
     ImGui::Text("Cycles  %llu", (unsigned long long)cycleCount_);
-
+    ImGui::PopFont();
 
     ImGui::End();
 }
@@ -1211,7 +1218,7 @@ void Application::drawPeripheralEntry(IPeripheral* p) {
 
     if (!p->mountError().empty()) {
         ImGui::SameLine();
-        ImGui::TextColored({ 1,0.3f,0.3f,1 }, "!");
+        ui::TextErr("!");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", p->mountError().c_str());
     }

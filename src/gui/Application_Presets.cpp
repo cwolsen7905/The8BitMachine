@@ -1,5 +1,6 @@
 #include "Application.h"
 #include "gui/FileDialog.h"
+#include "gui/ui/Widgets.h"
 
 #include <nlohmann/json.hpp>
 
@@ -213,10 +214,7 @@ void Application::drawPresetDialog() {
         ImGui::SameLine();
         const bool isErr = presetMsg_.find("[Config]") == std::string::npos ||
                            presetMsg_.find("Error") != std::string::npos;
-        if (isErr)
-            ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", presetMsg_.c_str());
-        else
-            ImGui::TextColored({ 0.4f, 1.0f, 0.4f, 1.0f }, "%s", presetMsg_.c_str());
+        ui::StatusText(presetMsg_, isErr);
     }
 
     ImGui::End();
@@ -272,6 +270,12 @@ void Application::buildActivePreset() {
 void Application::rewirePeripherals(const std::string& presetType) {
     peripherals_.clear();
     peripheralPanelVisible_.clear();
+
+    // Accent colour follows the machine.
+    if      (presetType == "c64")        ui::setAccent(ui::Accent::C64);
+    else if (presetType == "spectrum48") ui::setAccent(ui::Accent::Spectrum);
+    else if (presetType == "apple2e")    ui::setAccent(ui::Accent::AppleII);
+    else                                 ui::setAccent(ui::Accent::Custom);
 
     if (presetType == "apple2e") {
         peripherals_.push_back(&machine_.diskII());

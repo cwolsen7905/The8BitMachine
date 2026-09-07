@@ -9,6 +9,11 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 
 ## [Unreleased]
 
+### Added
+- **UI redesign, phase 1: theme and fonts** — new `ui::Theme` (`src/gui/ui/Theme.h/.cpp`) holds every colour the app uses and installs a dark theme into `ImGuiStyle`; `ui::setAccent()` switches the accent colour per machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds) and is called from `rewirePeripherals()` and File → New Machine. Bundled fonts under `assets/fonts/` — Chakra Petch for UI text and IBM Plex Mono for registers, hex and disassembly — both SIL Open Font License 1.1 with their notices alongside; rasterised at the framebuffer scale so HiDPI stays crisp, falling back to ImGui's built-in font if the files are missing
+- **`ui::Widgets`** (`src/gui/ui/Widgets.h`) — shared helpers: one hex formatter (`hex8` / `hex16`), semantic text (`TextOk` / `TextWarn` / `TextErr` / `TextMuted`), `StatusText`, `SectionHeader`, `FlagBit` / `ModeBit` indicators, `StatusDot`, and `PushMono`. Every panel in `Application*.cpp` and every device `drawPanel()` (CIA, SID, VIC, Disk II) now draws through these instead of literal `ImVec4` colours; the disassembler, memory viewer, CPU state and terminal use the monospace face
+- **Design docs** — `docs/ui-redesign-plan.md` records the approved direction (one shell, Desk and Command Center modes, Machines launch screen, F11 fullscreen) and the nine implementation phases
+
 ## [0.35.0] - 2026-07-24
 
 ### Added
