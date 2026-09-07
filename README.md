@@ -54,7 +54,7 @@ Zilog Z80:
 
 ### GUI
 - Dockable panel layout (Dear ImGui docking branch)
-- **Shell** — a toolbar under the menu bar (machine name, Power / Run / Pause / Step, speed, Warp on C64, keyboard-capture indicator, Fullscreen) and a status bar along the bottom (effective MHz, cycles, PC, run state, mounted media). **F11** toggles a fullscreen view that shows only the screen, integer-scaled
+- **Shell** — a toolbar under the menu bar (machine name, Power / Run / Pause / Step, speed, Warp on C64, keyboard-capture indicator, Fullscreen) and a status bar along the bottom (effective MHz, cycles, PC, run state, mounted media). **F11** (or **Ctrl+Shift+F**) toggles a fullscreen view that shows only the screen, integer-scaled
 - **Theme and fonts** — one dark theme defined in `src/gui/ui/Theme.h`; the accent colour follows the active machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds). Bundled OFL fonts: Chakra Petch for UI text, IBM Plex Mono for registers, hex and disassembly. Shared drawing helpers in `src/gui/ui/Widgets.h` keep hex formatting and status colours consistent across every panel. A redesign toward a Desk / Command Center layout is in progress; see `docs/ui-redesign-plan.md`
 - Standard menu bar — File / Emulator / View / Debug / Help
 - **Screen panel** — live framebuffer display; dimensions switch dynamically when the preset changes (400×280 for C64/VIC, 352×272 for ZX Spectrum/ULA); C64: 320×200 active area + 40 px border, character mode with embedded font, color RAM, fine scroll; Spectrum: 256×192 active area + 48 px / 40 px border, pixel+attribute rendering with flash, 16-colour palette (normal + bright)
@@ -186,7 +186,7 @@ The UI layout is saved to `imgui_layout.ini` so panel positions persist between 
 | F6  | Pause emulator |
 | F8  | Reset (reloads reset vector, clears registers) |
 | F10 | Step one instruction |
-| F11 | Toggle fullscreen (screen only) |
+| F11 / Ctrl+Shift+F | Toggle fullscreen (screen only). Use Ctrl+Shift+F on macOS, where F11 is Show Desktop by default |
 | Ctrl+Shift+K | Release the keyboard back to the UI |
 
 ---

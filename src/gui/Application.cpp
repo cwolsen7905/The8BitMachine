@@ -285,7 +285,12 @@ void Application::processEvents() {
             const bool ctrlShift = (mod & KMOD_CTRL) && (mod & KMOD_SHIFT);
 
             // Shell shortcuts — always available, never reach the machine.
-            if (pressed && sym == SDLK_F11) { toggleFullscreen(); continue; }
+            // F11, or Ctrl+Shift+F on hosts where the OS owns F11 (macOS
+            // binds it to Show Desktop by default).
+            if (pressed && (sym == SDLK_F11 || (ctrlShift && sym == SDLK_f))) {
+                toggleFullscreen();
+                continue;
+            }
             if (pressed && ctrlShift && sym == SDLK_k) {
                 releaseCaptureRequest_ = true;
                 machine_.clearKeys();
@@ -501,7 +506,7 @@ void Application::drawMenuBar() {
         ImGui::MenuItem("Terminal",    nullptr, &showTerminal_);
         ImGui::MenuItem("CPU State",   nullptr, &showCpuState_);
         ImGui::Separator();
-        if (ImGui::MenuItem("Fullscreen", "F11", fullscreen_)) toggleFullscreen();
+        if (ImGui::MenuItem("Fullscreen", "F11 / Ctrl+Shift+F", fullscreen_)) toggleFullscreen();
         ImGui::EndMenu();
     }
 

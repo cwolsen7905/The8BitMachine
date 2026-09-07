@@ -133,6 +133,7 @@ private:
     bool keyboardCaptured_  = false;   // true while SDL key events go to the machine
     bool releaseCaptureRequest_ = false;   // Ctrl+Shift+K: drop Screen focus next frame
     bool fullscreen_        = false;   // F11: only the screen is drawn
+    double fullscreenHintUntil_ = 0.0; // ImGui time until which the exit hint is shown
 
     // Name of the machine shown in the shell ("Commodore 64", "Custom machine").
     std::string activeMachineName_;

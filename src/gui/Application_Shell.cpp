@@ -95,7 +95,8 @@ void Application::emulatorPause() {
 void Application::toggleFullscreen() {
     fullscreen_ = !fullscreen_;
     SDL_SetWindowFullscreen(window_, fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-    if (!fullscreen_) machine_.clearKeys();
+    if (fullscreen_) fullscreenHintUntil_ = ImGui::GetTime() + 4.0;
+    else             machine_.clearKeys();
 }
 
 std::string Application::mountedMediaSummary() const {
@@ -285,6 +286,17 @@ void Application::drawFullscreenScreen() {
         const ImVec2 sz { w * scale, h * scale };
         ImGui::SetCursorPos({ (vp->Size.x - sz.x) * 0.5f, (vp->Size.y - sz.y) * 0.5f });
         ImGui::Image(static_cast<ImTextureID>(screenTex_), sz);
+    }
+
+    // Brief exit hint after entering fullscreen.
+    if (ImGui::GetTime() < fullscreenHintUntil_) {
+        const char* hint = "F11 or Ctrl+Shift+F to leave fullscreen";
+        const ImVec2 ts = ImGui::CalcTextSize(hint);
+        const ImVec2 p  { (vp->Size.x - ts.x) * 0.5f - 12.0f, vp->Size.y - ts.y - 40.0f };
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p, { p.x + ts.x + 24.0f, p.y + ts.y + 12.0f },
+                          ui::u32(ui::theme().panelAlt), 6.0f);
+        dl->AddText({ p.x + 12.0f, p.y + 6.0f }, ui::u32(ui::theme().text), hint);
     }
     ImGui::End();
 
