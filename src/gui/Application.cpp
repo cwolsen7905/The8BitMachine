@@ -903,6 +903,7 @@ void Application::saveUIState(const std::string& path) {
     ui["cc_split_x"]     = ccSplitX_;
     ui["cc_split_y"]     = ccSplitY_;
     ui["cc_debug_tab"]   = ccDebugTab_;
+    ui["cc_machine_tab"] = ccMachineTab_;
     ui["peripheral_images"]  = periphImages;
     ui["drive1541_warp"]     = drive1541_.warpEnabled();
 
@@ -972,7 +973,8 @@ void Application::loadUIState(const std::string& path) {
 
     ccSplitX_   = ui.value("cc_split_x",   ccSplitX_);
     ccSplitY_   = ui.value("cc_split_y",   ccSplitY_);
-    ccDebugTab_ = ui.value("cc_debug_tab", ccDebugTab_);
+    ccDebugTab_   = ui.value("cc_debug_tab",   ccDebugTab_);
+    ccMachineTab_ = ui.value("cc_machine_tab", ccMachineTab_);
 
     if (ui.contains("peripheral_images") && ui["peripheral_images"].is_object()) {
         const auto& pi = ui["peripheral_images"];

@@ -159,8 +159,12 @@ void Application::drawCCChipsPane() {
 }
 
 void Application::drawCCMachinePane() {
-    paneHeader("MACHINE");
-    if (beginBody("body")) drawDesignerContent();
+    static const char* tabs[] = { "Map", "Parts" };
+    headerTabs(tabs, 2, ccMachineTab_);
+    if (beginBody("body")) {
+        if (ccMachineTab_ == 0) drawDesignerMapTab();
+        else                    drawDesignerPartsTab();
+    }
     endBody();
 }
 

@@ -135,6 +135,7 @@ private:
     float ccSplitY_   = 0.64f;      // top row   | bottom row
     int   ccDebugTab_ = 0;          // 0 disassembly, 1 memory, 2 breaks
     int   ccChipTab_  = 0;          // selected tab in the Chips pane
+    int   ccMachineTab_ = 0;        // 0 map, 1 parts
 
     // Machines launch screen
     bool                     showMachines_ = false;
@@ -192,6 +193,8 @@ private:
         bool empty() const         { return text.empty(); }
     };
 
+    int         designerSelected_   = -1;  // selected bus entry (inspector)
+    int         designerPart_       = 0;   // selected row in the Parts list
     int         designerAddDevIdx_  = 0;
     char        designerAddStart_[5]{};
     char        designerAddEnd_[5]{};
@@ -297,7 +300,10 @@ private:
     void drawWatchpointsContent();
     void rebuildMemRegionColors();
     void drawMemoryContent();
-    void drawDesignerContent();
+    void drawDesignerMapTab();
+    void drawDesignerPartsTab();
+    void drawDesignerMapBar(float height);
+    void drawDesignerInspector();
     void drawC64KeyMatrixContent();
     void drawSpectrumKeyMatrixContent();
 
