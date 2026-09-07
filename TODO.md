@@ -22,6 +22,9 @@ Outstanding work items not yet scheduled for a release.
 ## Machine Designer
 - [ ] Port I/O handler wiring for custom Z80 machines (IN/OUT routing in designer)
 
+## UI redesign (see docs/ui-redesign-plan.md)
+- [ ] Scanline / CRT shader for the Desk monitor (deferred from phase 4; overlay first, real shader later)
+
 ## Debugger
 - [ ] Breakpoint persistence across sessions
 
