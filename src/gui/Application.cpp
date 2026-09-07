@@ -490,6 +490,12 @@ void Application::drawMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("Fullscreen", "F11 / Ctrl+Shift+F", fullscreen_)) toggleFullscreen();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Reset Layout")) {
+            ccSplitX_ = 0.74f; ccSplitY_ = 0.64f;
+            ccDebugTab_ = 0;   ccChipTab_ = 0;   ccMachineTab_ = 0;
+            deskScale_  = 0;
+        }
         ImGui::EndMenu();
     }
 

@@ -1,6 +1,6 @@
 # UI/UX Redesign Plan
 
-Status: **approved direction, awaiting go-ahead on phases** (2026-09-06)
+Status: **phases 1–7 implemented on `feature/ui-redesign`, under test** (2026-09-06)
 
 Mockup: https://claude.ai/code/artifact/07ef787f-b033-4aa3-9b6c-718889e27cec
 
@@ -93,15 +93,30 @@ and session persistence as it lands.
 | 4 | Desk mode: monitor bezel, scale and scanline controls, peripheral devices with drag-and-drop mounting and activity lights | Application.cpp, IPeripheral |
 | 5 | Command Center grid: fixed layout, tabbed Disassembly / Memory / Breaks pane, CPU strip, chip tabs, Log | Application_Debugger.cpp |
 | 6 | Command Center Machine pane: map bar, inspector, Parts tab; remove the old designer | Application_Designer.cpp |
-| 7 | Layout presets and persistence; remove View / Debug window toggles and the old floating panels | Application.cpp, session JSON |
+| 7 | Remove View / Debug window toggles and the old floating panels (landed with 5); View → Reset Layout restores default splits, tabs and monitor scale. Named layout presets dropped: the two draggable splitters cover the need | Application.cpp, session JSON |
 | 8 | Assembler integration: bundled ca65 / ld65 and sjasmplus, Assemble action with error parsing, load-and-jump | new src/tools/ |
 | 9 | Native assembler and Editor tab (6502 / 65C02 / Z80, ca65 and sjasmplus syntax); symbols feed the disassembler | new src/asm/ |
 
-Phases 1 and 2 change no behaviour and can land in one release. Phases
-3 and 4 are the nostalgia payoff and should headline the next release.
-Phases 5 through 7 are the builder payoff. Phases 8 and 9 are tracked
-here so the Command Center leaves room for an Editor tab, but they are
-scheduled separately.
+Phases 1–7 are implemented on `feature/ui-redesign` and merge to `dev`
+together once testing is done; they ship as one release. Phases 8 and 9
+are tracked here so the Command Center leaves room for an Editor tab,
+but they are scheduled separately.
+
+## Implementation notes
+
+- Source layout: `Application_Shell.cpp` (toolbar, status bar,
+  fullscreen), `Application_Machines.cpp`, `Application_Desk.cpp`,
+  `Application_CommandCenter.cpp`; theme and widgets in `src/gui/ui/`.
+- `IHasPanel::drawPanelContent()` draws a body only; the Command Center
+  hosts it as a tab. `IPeripheral` gained `mediaExtensions()`,
+  `mediaKind()` and `activity()`.
+- Keyboard capture: click the screen image to capture, click anywhere
+  else or Ctrl+Shift+K to release. Fullscreen is F11 or Ctrl+Shift+F
+  (macOS owns F11 by default).
+- Session keys added: `preset_roms`, `recent_configs`, `ui_mode`,
+  `desk_scale`, `cc_split_x`, `cc_split_y`, `cc_debug_tab`,
+  `cc_machine_tab`. The `show_*`, `device_panels` and
+  `peripheral_panels` keys are no longer written.
 
 ## Out of scope for this plan
 
