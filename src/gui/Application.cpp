@@ -207,8 +207,9 @@ bool Application::init() {
     emulatorReset();
     scanPresets();
 
-    // Restore last session if one was saved; land on the Machines screen
-    // unless a real machine (a preset) came back.
+    // Restore last session if one was saved. The Machines screen is always
+    // the first thing shown; a restored machine appears on its card as
+    // "Running now" with a Back to machine button.
     showMachines_ = true;
     {
         const std::string sessionPath = sessionFilePath();
@@ -218,7 +219,6 @@ bool Application::init() {
                 if (result.hasPreset) {
                     keyMatrixTranspose_ = result.keyMatrixTranspose;
                     rewirePeripherals(result.presetType);
-                    showMachines_ = false;
                 } else {
                     machine_.reset();
                 }
