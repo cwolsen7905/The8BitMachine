@@ -249,6 +249,11 @@ void Application::drawStatusBar() {
     if (emulatorRunning_) ImGui::TextColored(t.ok, "running");
     else                  ImGui::TextColored(t.warn, "paused");
 
+    if (!termLines_.empty()) {
+        ImGui::SameLine(0.0f, 28.0f);
+        ImGui::TextDisabled("%s", termLines_.back().c_str());
+    }
+
     const std::string media = mountedMediaSummary();
     if (!media.empty()) {
         const float w = ImGui::CalcTextSize(media.c_str()).x;

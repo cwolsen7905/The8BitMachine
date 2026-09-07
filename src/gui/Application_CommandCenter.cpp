@@ -3,6 +3,8 @@
 #include "gui/ui/Widgets.h"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // Command Center — builder and debugger in one fixed grid. Nothing floats:
@@ -22,6 +24,7 @@ namespace {
 constexpr float kGap      = 8.0f;
 constexpr float kPaneHdrH = 30.0f;
 constexpr float kSplitW   = 6.0f;
+constexpr float kCpuStripH = 58.0f;
 
 // A pane: rounded panel with a header strip. Returns true when the body is
 // visible; call endPane() regardless.
@@ -64,8 +67,10 @@ bool beginBody(const char* id, bool scroll = true) {
 }
 void endBody() { ImGui::EndChild(); }
 
-// Tab strip inside a pane header. Returns the selected index (updates sel).
-void headerTabs(const char* const* labels, int n, int& sel) {
+// Tab strip inside a pane header. Tabs that do not fit collapse into a
+// "More" menu; the selected tab is always shown. tips (optional) are
+// full names shown on hover.
+void headerTabs(const char* const* labels, int n, int& sel, const char* const* tips = nullptr) {
     const ui::Palette& t = ui::theme();
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const float  w  = ImGui::GetContentRegionAvail().x;
@@ -73,18 +78,71 @@ void headerTabs(const char* const* labels, int n, int& sel) {
     ImGui::SetCursorScreenPos({ p0.x + 6.0f, p0.y + 4.0f });
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 4.0f));
-    for (int i = 0; i < n; ++i) {
+
+    // Measure: how many tabs fit, leaving room for a More button if needed.
+    const float padX  = 20.0f + 2.0f;
+    const float moreW = ImGui::CalcTextSize("More " "\xe2\x96\xbe").x + padX;
+    float total = 0.0f;
+    std::vector<float> tw(n);
+    for (int i = 0; i < n; ++i) { tw[i] = ImGui::CalcTextSize(labels[i]).x + padX; total += tw[i]; }
+    const float avail = w - 12.0f;
+    int fit = n;
+    if (total > avail) {
+        float used = moreW;
+        fit = 0;
+        for (int i = 0; i < n; ++i) { if (used + tw[i] > avail) break; used += tw[i]; ++fit; }
+        if (fit < 1) fit = 1;
+    }
+
+    // Draw the visible set: the first `fit` tabs, with the selected tab
+    // swapped in for the last slot if it would otherwise be hidden.
+    std::vector<int> shown;
+    for (int i = 0; i < fit; ++i) shown.push_back(i);
+    if (sel >= fit && fit > 0) shown[fit - 1] = sel;
+
+    for (size_t k = 0; k < shown.size(); ++k) {
+        const int i  = shown[k];
         const bool on = (sel == i);
         ImGui::PushStyleColor(ImGuiCol_Button,        on ? t.controlHover : ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t.controlHover);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive,  t.controlActive);
         ImGui::PushStyleColor(ImGuiCol_Text,          on ? t.text : t.textMuted);
+        ImGui::PushID(i);
         if (ImGui::Button(labels[i])) sel = i;
+        ImGui::PopID();
         ImGui::PopStyleColor(4);
-        if (i + 1 < n) ImGui::SameLine();
+        if (tips && tips[i] && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tips[i]);
+        ImGui::SameLine();
     }
+    if (fit < n) {
+        ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t.controlHover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  t.controlActive);
+        ImGui::PushStyleColor(ImGuiCol_Text,          t.textMuted);
+        if (ImGui::Button("More \xe2\x96\xbe")) ImGui::OpenPopup("##moretabs");
+        ImGui::PopStyleColor(4);
+        if (ImGui::BeginPopup("##moretabs")) {
+            for (int i = 0; i < n; ++i) {
+                if (ImGui::MenuItem(tips && tips[i] ? tips[i] : labels[i], nullptr, sel == i)) sel = i;
+            }
+            ImGui::EndPopup();
+        }
+    }
+    ImGui::NewLine();
     ImGui::PopStyleVar(2);
     ImGui::SetCursorScreenPos({ p0.x, p0.y + kPaneHdrH });
+}
+
+// Short tab name for a chip: the part before " (" and without a leading
+// "MOS ", so "VIC-IIe (MOS 6566)" becomes "VIC-IIe" and "Drive 8 (1541)"
+// becomes "Drive 8".
+std::string shortTab(const std::string& full) {
+    std::string s = full;
+    const size_t paren = s.find(" (");
+    if (paren != std::string::npos) s.erase(paren);
+    if (s.rfind("MOS ", 0) == 0) s.erase(0, 4);
+    if (s == "Epyx FastLoad Cart") s = "Epyx";
+    return s;
 }
 
 // Invisible drag handle. Adjusts *ratio within [minR, maxR] by delta / span.
@@ -124,38 +182,79 @@ void Application::drawCCDebugPane() {
     endBody();
 }
 
-void Application::drawCCChipsPane() {
-    // Collect tabs: bus/contained devices with panels, peripherals with
-    // panels, and the keyboard matrix for the chip that owns it.
-    struct Tab { std::string label; std::function<void()> draw; };
+void Application::drawCCBottomPane() {
+    // One tabbed pane: Log first, then every chip / peripheral panel and
+    // the keyboard matrix for the chip that owns it.
+    struct Tab { std::string label; std::function<void()> draw; bool scroll; };
     std::vector<Tab> tabs;
+    tabs.push_back({ "Log", [this] { drawLogContent(); }, false });
 
     for (const auto& entry : machine_.panelDevices()) {
         IHasPanel* panel = entry.panel;
-        tabs.push_back({ entry.label, [panel] { panel->drawPanelContent(); } });
+        tabs.push_back({ entry.label, [panel] { panel->drawPanelContent(); }, true });
         if (entry.device == &machine_.cia1())
-            tabs.push_back({ "Keyboard", [this] { drawC64KeyMatrixContent(); } });
+            tabs.push_back({ "Keyboard", [this] { drawC64KeyMatrixContent(); }, true });
         else if (entry.device == &machine_.ula())
-            tabs.push_back({ "Keyboard", [this] { drawSpectrumKeyMatrixContent(); } });
+            tabs.push_back({ "Keyboard", [this] { drawSpectrumKeyMatrixContent(); }, true });
     }
     for (IPeripheral* p : peripherals_) {
         if (auto* hp = dynamic_cast<IHasPanel*>(p))
-            tabs.push_back({ p->peripheralName(), [hp] { hp->drawPanelContent(); } });
+            tabs.push_back({ p->peripheralName(), [hp] { hp->drawPanelContent(); }, true });
     }
 
-    if (tabs.empty()) {
-        paneHeader("CHIPS");
-        if (beginBody("body")) ui::TextMuted("No chips with a panel on this machine.");
-        endBody();
-        return;
+    std::vector<std::string> shortNames;
+    for (const auto& t : tabs) shortNames.push_back(shortTab(t.label));
+    std::vector<const char*> labels, tips;
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        labels.push_back(shortNames[i].c_str());
+        tips.push_back(tabs[i].label.c_str());
     }
-
-    std::vector<const char*> labels;
-    for (const auto& t : tabs) labels.push_back(t.label.c_str());
     if (ccChipTab_ >= (int)tabs.size()) ccChipTab_ = 0;
-    headerTabs(labels.data(), (int)labels.size(), ccChipTab_);
-    if (beginBody("body")) tabs[ccChipTab_].draw();
+    headerTabs(labels.data(), (int)labels.size(), ccChipTab_, tips.data());
+    if (beginBody("body", tabs[ccChipTab_].scroll)) tabs[ccChipTab_].draw();
     endBody();
+}
+
+// Always-visible register strip: one line of registers, one of flags.
+void Application::drawCCCpuStrip() {
+    const ui::Palette& t = ui::theme();
+    ICPU& cpu = machine_.cpu();
+    const uint8_t p = cpu.regP();
+
+    ImGui::SetCursorPos({ 12.0f, 7.0f });
+    ImGui::PushFont(ui::fontUIBold());
+    ImGui::TextUnformatted(cpu.cpuName());
+    ImGui::PopFont();
+
+    ui::PushMono();
+    ImGui::SameLine(0.0f, 18.0f);
+    auto reg = [&](const char* name, unsigned v, int digits) {
+        ImGui::TextDisabled("%s", name);
+        ImGui::SameLine(0.0f, 4.0f);
+        if (digits == 4) ImGui::Text("%04X", v); else ImGui::Text("%02X", v);
+        ImGui::SameLine(0.0f, 14.0f);
+    };
+    reg("PC", cpu.getPC(), 4);
+    reg("A",  cpu.regA(),  2);
+    reg("X",  cpu.regX(),  2);
+    reg("Y",  cpu.regY(),  2);
+    reg("SP", cpu.regSP(), 2);
+    reg("P",  p,           2);
+    ImGui::TextDisabled("cycles");
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::Text("%llu", (unsigned long long)cycleCount_);
+    ImGui::SameLine(0.0f, 14.0f);
+    if (emulatorRunning_) ImGui::TextColored(t.ok, "running");
+    else                  ImGui::TextColored(t.warn, "paused");
+
+    ImGui::SetCursorPos({ 12.0f, 7.0f + ImGui::GetTextLineHeightWithSpacing() });
+    ImGui::TextDisabled("flags");
+    ImGui::SameLine(0.0f, 8.0f);
+    ui::FlagBit("N", p & 0x80); ui::FlagBit("V", p & 0x40); ui::FlagBit("-", p & 0x20);
+    ui::FlagBit("B", p & 0x10); ui::FlagBit("D", p & 0x08); ui::FlagBit("I", p & 0x04);
+    ui::FlagBit("Z", p & 0x02); ui::FlagBit("C", p & 0x01);
+    ImGui::NewLine();
+    ImGui::PopFont();
 }
 
 void Application::drawCCMachinePane() {
@@ -204,10 +303,9 @@ void Application::drawCommandCenter() {
     // Top row: Screen | Debug (55 / 45 of the left area)
     const float screenW = std::floor(leftW * 0.55f) - kGap * 0.5f;
     const float debugW  = leftW - screenW - kGap;
-    // Bottom row: CPU | Chips | Log (30 / 40 / 30)
-    const float cpuW    = std::floor(leftW * 0.30f) - kGap * 0.5f;
-    const float logW    = std::floor(leftW * 0.30f) - kGap * 0.5f;
-    const float chipsW  = leftW - cpuW - logW - kGap * 2.0f;
+    // CPU strip between the rows, then one tabbed bottom pane.
+    const float cpuH    = kCpuStripH;
+    const float bottomH = botH - cpuH - kGap;
 
     // Screen -------------------------------------------------------------------
     ImGui::SetCursorScreenPos(origin);
@@ -228,28 +326,16 @@ void Application::drawCommandCenter() {
     if (beginPane("machine", { rightW, H })) drawCCMachinePane();
     endPane();
 
-    // CPU ----------------------------------------------------------------------
-    const float botY = origin.y + topH + kGap;
+    // CPU strip ----------------------------------------------------------------
+    const float cpuY = origin.y + topH + kGap;
+    ImGui::SetCursorScreenPos({ origin.x, cpuY });
+    if (beginPane("cpu", { leftW, cpuH })) drawCCCpuStrip();
+    endPane();
+
+    // Bottom pane: Log + chips ---------------------------------------------------
+    const float botY = cpuY + cpuH + kGap;
     ImGui::SetCursorScreenPos({ origin.x, botY });
-    if (beginPane("cpu", { cpuW, botH })) {
-        paneHeader("CPU");
-        if (beginBody("body")) drawCpuContent();
-        endBody();
-    }
-    endPane();
-
-    // Chips --------------------------------------------------------------------
-    ImGui::SetCursorScreenPos({ origin.x + cpuW + kGap, botY });
-    if (beginPane("chips", { chipsW, botH })) drawCCChipsPane();
-    endPane();
-
-    // Log ----------------------------------------------------------------------
-    ImGui::SetCursorScreenPos({ origin.x + cpuW + chipsW + kGap * 2.0f, botY });
-    if (beginPane("log", { logW, botH })) {
-        paneHeader("LOG");
-        if (beginBody("body", false)) drawLogContent();
-        endBody();
-    }
+    if (beginPane("bottom", { leftW, bottomH })) drawCCBottomPane();
     endPane();
 
     // Splitters ----------------------------------------------------------------

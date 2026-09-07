@@ -310,7 +310,8 @@ private:
     // Command Center (Application_CommandCenter.cpp)
     void drawCommandCenter();
     void drawCCDebugPane();
-    void drawCCChipsPane();
+    void drawCCBottomPane();
+    void drawCCCpuStrip();
     void drawCCMachinePane();
     void drawDesignerCpuSection();
     void drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& moveTo);

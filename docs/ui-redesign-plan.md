@@ -160,6 +160,17 @@ the emulator loop after `cyclesPerFrame_` restore; anything in
 `updateScreenTexture()` being called twice per frame (Machines card and
 Desk both call it).
 
+**Layout decision to confirm tomorrow.** The user questioned whether the
+three bottom panes (CPU, Chips, Log) should be one tabbed pane. Reasoning:
+CPU registers and the Log are the two things you want in view while
+stepping, so neither should be a tab; but the CPU pane held only six
+registers, eight flags and a cycle count. Landed as: a two-line CPU strip
+across the left area, then ONE wide tabbed pane (Log | chips | peripherals
+| Keyboard) with the last log line mirrored in the status bar. Tabs that
+overflow collapse into a More menu. If the user prefers Log always visible
+beside the chips, split the bottom pane back into Chips | Log with a
+splitter (one commit to revert).
+
 **Still to exercise:**
 - Spectrum and Apple IIe presets in both modes (ROMs needed)
 - Drag-and-drop of a `.d64` from Finder onto the window
