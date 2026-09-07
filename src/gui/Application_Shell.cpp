@@ -190,8 +190,28 @@ void Application::drawToolbar() {
 
     // Right side ------------------------------------------------------------
     {
-        const float rightW = 230.0f;
+        const float rightW = 400.0f;
         ImGui::SameLine(ImGui::GetWindowWidth() - rightW);
+
+        // Mode switch: Desk | Panels
+        auto modeButton = [&](const char* label, UIMode m) {
+            const bool on = (uiMode_ == m);
+            if (on) {
+                ImGui::PushStyleColor(ImGuiCol_Button,        t.accent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t.accent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  t.accent);
+                ImGui::PushStyleColor(ImGuiCol_Text,          t.bg);
+            }
+            if (ImGui::Button(label, { 0.0f, 30.0f })) { uiMode_ = m; showMachines_ = false; }
+            if (on) ImGui::PopStyleColor(4);
+        };
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
+        modeButton("Desk",   UIMode::Desk);
+        ImGui::SameLine();
+        modeButton("Panels", UIMode::Panels);
+        ImGui::PopStyleVar();
+        ImGui::SameLine(0.0f, 16.0f);
+
         if (keyboardCaptured_) {
             ui::StatusDot(t.ok, 4.0f);
             ImGui::SameLine(0.0f, 6.0f);

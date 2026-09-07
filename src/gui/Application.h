@@ -130,6 +130,12 @@ private:
     std::unordered_map<std::string,
         std::unordered_map<std::string, std::string>> romPathsByPreset_;
 
+    // Shell mode: Desk (nostalgia front) or Panels (the dockable tool
+    // windows — becomes Command Center in a later phase).
+    enum class UIMode { Desk, Panels };
+    UIMode uiMode_    = UIMode::Desk;
+    int    deskScale_ = 0;          // 0 = fit, else integer scale
+
     // Machines launch screen
     bool                     showMachines_ = false;
     std::vector<std::string> recentConfigs_;   // most recent first, max 6
@@ -262,6 +268,9 @@ private:
 
     void drawMenuBar();
     void drawMachines();                        // launch screen over the dock area
+    void drawDesk();                            // Desk mode over the dock area
+    void drawDeskMonitor(float maxW, float maxH);
+    void drawDeskPeripheral(IPeripheral* p);
     bool presetRomsReady(const PresetInfo& p) const;
     void powerOnPreset(int presetIdx);
     void openPresetSetup(int presetIdx);
@@ -280,6 +289,9 @@ private:
     void drawPeripheralsMenu();
     void drawPeripheralEntry(IPeripheral* p);      // one peripheral's menu row
     void mountDriveImage(IPeripheral* p, const std::string& path);
+    void ejectMedia(IPeripheral* p);
+    void browseMedia(IPeripheral* p);
+    void handleDroppedFile(const std::string& path);
     void performWarpLoad();                         // KERNAL ILOAD trap handler
     void rewirePeripherals(const std::string& presetType);
     void drawScreen();

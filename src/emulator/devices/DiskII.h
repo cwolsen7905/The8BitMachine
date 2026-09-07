@@ -33,6 +33,9 @@ public:
     bool               mount(const std::string& path) override;
     void               eject()                        override;
     const std::string& mountError()      const override { return mountError_; }
+    std::vector<std::string> mediaExtensions() const override { return { "dsk", "do" }; }
+    const char*        mediaKind()       const override { return "Disk drive"; }
+    bool               activity()        const override { return motorOn_; }
 
     // IHasPanel
     void drawPanel(const char* title, bool* open) override;

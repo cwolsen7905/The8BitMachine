@@ -23,6 +23,7 @@
 #  include <SDL_opengl.h>
 #endif
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -114,6 +115,8 @@ bool Application::init() {
             SDL_FreeSurface(icon);
         }
     }
+
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
 
     glContext_ = SDL_GL_CreateContext(window_);
     if (!glContext_) {
@@ -277,6 +280,11 @@ void Application::processEvents() {
         if (e.type == SDL_QUIT)
             running_ = false;
 
+        if (e.type == SDL_DROPFILE && e.drop.file) {
+            handleDroppedFile(e.drop.file);
+            SDL_free(e.drop.file);
+        }
+
         if (e.type == SDL_WINDOWEVENT &&
             e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             machine_.clearKeys();
@@ -377,6 +385,12 @@ void Application::render() {
     drawStatusBar();
     if (showMachines_) {
         drawMachines();
+        if (showPresetDialog_) drawPresetDialog();
+        drawModals();
+        return;
+    }
+    if (uiMode_ == UIMode::Desk) {
+        drawDesk();
         if (showPresetDialog_) drawPresetDialog();
         drawModals();
         return;
@@ -974,6 +988,8 @@ void Application::saveUIState(const std::string& path) {
         if (!m.empty()) presetRoms[type] = m;
     }
     ui["preset_roms"]    = presetRoms;
+    ui["ui_mode"]        = (uiMode_ == UIMode::Desk) ? "desk" : "panels";
+    ui["desk_scale"]     = deskScale_;
     ui["recent_configs"] = recentConfigs_;
 
     json bpArray = json::array();
@@ -1019,6 +1035,9 @@ void Application::loadUIState(const std::string& path) {
     disasmFollowPC_  = ui.value("disasm_follow_pc",  disasmFollowPC_);
     memViewFollowPC_ = ui.value("mem_follow_pc",     memViewFollowPC_);
     allowRomEdit_    = ui.value("allow_rom_edit",    allowRomEdit_);
+
+    uiMode_    = (ui.value("ui_mode", "desk") == "desk") ? UIMode::Desk : UIMode::Panels;
+    deskScale_ = ui.value("desk_scale", deskScale_);
 
     if (ui.contains("preset_roms") && ui["preset_roms"].is_object()) {
         for (const auto& [type, roms] : ui["preset_roms"].items())
@@ -1209,19 +1228,56 @@ void Application::performWarpLoad() {
     termPrint(std::string("[Warp] Loaded \"") + name + "\" at $" + buf);
 }
 
-// Mount a disk/tape image on a drive peripheral and (for the 1541) arm the
-// warp-load trap.
+// Mount media on any peripheral and (for the 1541) arm the warp-load trap.
 void Application::mountDriveImage(IPeripheral* p, const std::string& path) {
     if (!p->mount(path)) {
-        termPrint("[Drive] Mount failed: " + p->mountError());
-        showError("Failed to mount disk/tape image:\n" + p->mountError());
+        termPrint(std::string("[") + p->mediaKind() + "] Mount failed: " + p->mountError());
+        showError(std::string("Failed to mount on ") + p->peripheralName() + ":\n" + p->mountError());
         return;
     }
-    termPrint("[Drive] Mounted: " + path);
+    termPrint(std::string("[") + p->mediaKind() + "] Mounted: " + path);
     if (dynamic_cast<Drive1541*>(p)) {
         machine_.warpLoadTrap().onActivate_ = [this]() { performWarpLoad(); };
         if (drive1541_.warpEnabled()) machine_.enableWarpLoad();
     }
+}
+
+void Application::ejectMedia(IPeripheral* p) {
+    p->eject();
+    termPrint(std::string("[") + p->mediaKind() + "] Ejected " + p->peripheralName());
+    if (dynamic_cast<Drive1541*>(p)) {
+        machine_.disableWarpLoad();
+        machine_.warpLoadTrap().onActivate_ = nullptr;
+    }
+}
+
+void Application::browseMedia(IPeripheral* p) {
+    std::vector<std::string> filters;
+    for (const auto& e : p->mediaExtensions()) {
+        filters.push_back(e);
+        std::string up = e;
+        for (auto& c : up) c = (char)std::toupper((unsigned char)c);
+        filters.push_back(up);
+    }
+    const std::string path = FileDialog::openFile(
+        (std::string("Mount on ") + p->peripheralName()).c_str(), filters);
+    if (!path.empty()) mountDriveImage(p, path);
+}
+
+// A file dropped onto the window goes to the first peripheral that accepts
+// its extension.
+void Application::handleDroppedFile(const std::string& path) {
+    std::string ext;
+    const size_t dot = path.rfind('.');
+    if (dot != std::string::npos) ext = path.substr(dot + 1);
+    for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
+
+    for (IPeripheral* p : peripherals_) {
+        for (const auto& e : p->mediaExtensions()) {
+            if (e == ext) { mountDriveImage(p, path); return; }
+        }
+    }
+    showError("Nothing on this machine takes ." + ext + " files.");
 }
 
 void Application::drawPeripheralEntry(IPeripheral* p) {
@@ -1239,39 +1295,14 @@ void Application::drawPeripheralEntry(IPeripheral* p) {
     if (ImGui::BeginMenu("  Image")) {
         if (!p->mountedImage().empty()) {
             ImGui::TextDisabled("%s", p->mountedImage().c_str());
-            if (ImGui::MenuItem("Eject")) {
-                p->eject();
-                if (dynamic_cast<Drive1541*>(p)) {
-                    machine_.disableWarpLoad();
-                    machine_.warpLoadTrap().onActivate_ = nullptr;
-                }
-            }
+            if (ImGui::MenuItem("Eject")) ejectMedia(p);
         } else {
             ImGui::TextDisabled("(no image)");
         }
-
-        if (dynamic_cast<EpyxFastLoad*>(p)) {
-            if (ImGui::MenuItem("Mount .bin...")) {
-                std::string path = FileDialog::openFile("Epyx FastLoad ROM\0*.bin\0All files\0*.*\0");
-                if (!path.empty()) {
-                    if (!p->mount(path)) {
-                        termPrint("[Cart] Mount failed: " + p->mountError());
-                        showError("Failed to mount cartridge:\n" + p->mountError());
-                    } else {
-                        termPrint("[Cart] Mounted: " + path);
-                    }
-                }
-            }
-        } else {
-            if (ImGui::MenuItem("Mount .d64...")) {
-                std::string path = FileDialog::openFile("D64 disk image\0*.d64\0All files\0*.*\0");
-                if (!path.empty()) mountDriveImage(p, path);
-            }
-            if (ImGui::MenuItem("Mount .t64...")) {
-                std::string path = FileDialog::openFile("T64 tape image\0*.t64\0All files\0*.*\0");
-                if (!path.empty()) mountDriveImage(p, path);
-            }
-        }
+        std::string label = "Mount";
+        for (const auto& e : p->mediaExtensions()) label += " ." + e;
+        label += "...";
+        if (ImGui::MenuItem(label.c_str())) browseMedia(p);
         ImGui::EndMenu();
     }
 
