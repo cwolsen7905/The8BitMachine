@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cfloat>
 #include <cstdio>
+#include <cstring>
 #include <imgui.h>
 #include <string>
 
@@ -67,6 +69,44 @@ inline void StatusDot(const ImVec4& color, float radius = 4.0f) {
     ImGui::GetWindowDrawList()->AddCircleFilled(
         { p.x + radius, p.y + h * 0.5f }, radius, u32(color));
     ImGui::Dummy({ radius * 2.0f, h });
+}
+
+// Wrapped text limited to maxLines. If the text needs more, the last shown
+// line is cut and ends with an ellipsis. Returns true when truncated so the
+// caller can offer the full text as a tooltip.
+inline bool TextWrappedClamped(const char* text, int maxLines, const ImVec4& color) {
+    ImFont* font  = ImGui::GetFont();
+    const float size  = ImGui::GetFontSize();
+    const float wrapW = ImGui::GetContentRegionAvail().x;
+    const char* end   = text + std::strlen(text);
+    const char* p     = text;
+    bool truncated = false;
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    for (int line = 0; line < maxLines && p < end; ++line) {
+        // Explicit newlines break lines too.
+        const char* nl = (const char*)std::memchr(p, '\n', size_t(end - p));
+        const char* segEnd = nl ? nl : end;
+        const char* cut = font->CalcWordWrapPositionA(1.0f, p, segEnd, wrapW);
+        if (cut == p) cut = segEnd;                     // one very long word
+        const bool lastLine = (line == maxLines - 1);
+        const bool more     = (cut < end);
+        if (lastLine && more) {
+            // Shrink until "text…" fits.
+            const float ellW = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "...").x;
+            const char* e = cut;
+            while (e > p && font->CalcTextSizeA(size, FLT_MAX, 0.0f, p, e).x + ellW > wrapW) --e;
+            while (e > p && e[-1] == ' ') --e;
+            std::string out(p, e); out += "...";
+            ImGui::TextUnformatted(out.c_str());
+            truncated = true;
+            break;
+        }
+        ImGui::TextUnformatted(p, cut);
+        p = cut;
+        if (p < end && (*p == ' ' || *p == '\n')) ++p;
+    }
+    ImGui::PopStyleColor();
+    return truncated;
 }
 
 // Push the monospace font for a scope; pairs with ImGui::PopFont().

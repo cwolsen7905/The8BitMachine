@@ -15,7 +15,7 @@
 namespace {
 
 constexpr float kCardW     = 250.0f;
-constexpr float kCardH     = 292.0f;
+constexpr float kCardH     = 300.0f;
 constexpr float kCardGap   = 16.0f;
 constexpr float kThumbH    = 112.0f;
 
@@ -200,9 +200,20 @@ void Application::drawMachines() {
             ImGui::TextUnformatted(preset->name.c_str());
             ImGui::SetWindowFontScale(1.0f);
             ImGui::PopFont();
-            ImGui::PushTextWrapPos(0.0f);
-            ui::TextMuted(preset->description.c_str());
-            ImGui::PopTextWrapPos();
+
+            // Description gets the lines that fit between the name and the
+            // footer; anything longer ends in an ellipsis with the full text
+            // on hover.
+            {
+                const float footerY = kCardH - 16.0f - 32.0f - 24.0f;
+                const float descH   = footerY - ImGui::GetCursorPosY() - 6.0f;
+                const int   lines   = std::max(1, int(descH / ImGui::GetTextLineHeightWithSpacing()));
+                const ImVec2 a = ImGui::GetCursorScreenPos();
+                const bool cut = ui::TextWrappedClamped(preset->description.c_str(), lines, t.textMuted);
+                const ImVec2 b { a.x + ImGui::GetContentRegionAvail().x, ImGui::GetCursorScreenPos().y };
+                if (cut && ImGui::IsMouseHoveringRect(a, b))
+                    ImGui::SetTooltip("%s", preset->description.c_str());
+            }
 
             const bool ready = presetRomsReady(*preset);
             ImGui::SetCursorPosY(kCardH - 16.0f - 32.0f - 24.0f);
