@@ -130,7 +130,13 @@ private:
     // UI visibility toggles
     // -----------------------------------------------------------------------
     bool showScreen_        = true;
-    bool keyboardCaptured_  = false;
+    bool keyboardCaptured_  = false;   // true while SDL key events go to the machine
+    bool releaseCaptureRequest_ = false;   // Ctrl+Shift+K: drop Screen focus next frame
+    bool fullscreen_        = false;   // F11: only the screen is drawn
+
+    // Name of the machine shown in the shell ("Commodore 64", "Custom machine").
+    std::string activeMachineName_;
+    std::string activePresetType_;
     bool showTerminal_ = true;
     bool showCpuState_ = true;
     bool showDisasm_   = true;
@@ -238,7 +244,20 @@ private:
     void processEvents();
     void render();
 
+    struct SpeedPreset { const char* label; int cycles; };
+    static const SpeedPreset kSpeedPresets[];
+    static const int         kSpeedPresetCount;
+
     void drawMenuBar();
+    void drawToolbar();
+    void drawStatusBar();
+    void drawDockSpace();
+    void drawFullscreenScreen();
+    void toggleFullscreen();
+    void emulatorRun();
+    void emulatorPause();
+    void updateScreenTexture();
+    std::string mountedMediaSummary() const;
     void drawPeripheralsMenu();
     void drawPeripheralEntry(IPeripheral* p);      // one peripheral's menu row
     void mountDriveImage(IPeripheral* p, const std::string& path);

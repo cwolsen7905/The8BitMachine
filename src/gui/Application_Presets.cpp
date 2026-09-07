@@ -271,6 +271,12 @@ void Application::rewirePeripherals(const std::string& presetType) {
     peripherals_.clear();
     peripheralPanelVisible_.clear();
 
+    // Shell identity: name from the matching bundled preset, if any.
+    activePresetType_  = presetType;
+    activeMachineName_.clear();
+    for (const auto& pi : presets_)
+        if (pi.presetType == presetType) { activeMachineName_ = pi.name; break; }
+
     // Accent colour follows the machine.
     if      (presetType == "c64")        ui::setAccent(ui::Accent::C64);
     else if (presetType == "spectrum48") ui::setAccent(ui::Accent::Spectrum);

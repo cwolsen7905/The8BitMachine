@@ -281,13 +281,23 @@ void Application::processEvents() {
             const SDL_Keycode sym     = e.key.keysym.sym;
             const bool        pressed = (e.type == SDL_KEYDOWN);
 
+            const Uint16 mod = e.key.keysym.mod;
+            const bool ctrlShift = (mod & KMOD_CTRL) && (mod & KMOD_SHIFT);
+
+            // Shell shortcuts — always available, never reach the machine.
+            if (pressed && sym == SDLK_F11) { toggleFullscreen(); continue; }
+            if (pressed && ctrlShift && sym == SDLK_k) {
+                releaseCaptureRequest_ = true;
+                machine_.clearKeys();
+                continue;
+            }
+
             // F5/F6 are also C64 keyboard keys — only fire emulator action
             // when keyboard is NOT captured so they aren't consumed twice.
             if (pressed && !keyboardCaptured_) {
                 switch (sym) {
-                    case SDLK_F5: emulatorRunning_ = true;  termPrint("[Emulator] Running..."); break;
-                    case SDLK_F6: emulatorRunning_ = false; termPrint("[Emulator] Paused.");
-                                  termPrint(machine_.cpu().stateString());                      break;
+                    case SDLK_F5: emulatorRun();   break;
+                    case SDLK_F6: emulatorPause(); break;
                     default: break;
                 }
             }
@@ -300,14 +310,9 @@ void Application::processEvents() {
                 }
             }
 
-            // Route to the active machine's keyboard matrix when screen has focus
-            if (keyboardCaptured_) {
-                if (sym == SDLK_ESCAPE) {
-                    if (pressed) { keyboardCaptured_ = false; machine_.clearKeys(); }
-                } else {
-                    machine_.keyEvent(sym, pressed);
-                }
-            }
+            // Route to the active machine's keyboard matrix while captured.
+            if (keyboardCaptured_)
+                machine_.keyEvent(sym, pressed);
         }
     }
 
@@ -352,9 +357,16 @@ void Application::processEvents() {
 // ---------------------------------------------------------------------------
 
 void Application::render() {
-    ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(),
-                                 ImGuiDockNodeFlags_PassthruCentralNode);
+    if (fullscreen_) {
+        drawFullscreenScreen();
+        drawModals();
+        return;
+    }
+
     drawMenuBar();
+    drawToolbar();
+    drawStatusBar();
+    drawDockSpace();
     if (showScreen_)   drawScreen();
     if (showTerminal_) drawTerminal();
     if (showCpuState_) drawCpuState();
@@ -413,6 +425,8 @@ void Application::drawMenuBar() {
                 allowRomEdit_    = false;
                 memColorsDirty_  = true;
                 ui::setAccent(ui::Accent::Custom);
+                activePresetType_.clear();
+                activeMachineName_.clear();
             });
         }
 
@@ -456,15 +470,8 @@ void Application::drawMenuBar() {
 
     // Emulator ------------------------------------------------------------
     if (ImGui::BeginMenu("Emulator")) {
-        if (ImGui::MenuItem("Run",   "F5",  emulatorRunning_)) {
-            emulatorRunning_ = true;
-            termPrint("[Emulator] Running...");
-        }
-        if (ImGui::MenuItem("Pause", "F6", !emulatorRunning_)) {
-            emulatorRunning_ = false;
-            termPrint("[Emulator] Paused.");
-            termPrint(machine_.cpu().stateString());
-        }
+        if (ImGui::MenuItem("Run",   "F5",  emulatorRunning_))  emulatorRun();
+        if (ImGui::MenuItem("Pause", "F6", !emulatorRunning_))  emulatorPause();
         ImGui::Separator();
         if (ImGui::MenuItem("Step",  "F10")) emulatorStep();
         ImGui::Separator();
@@ -472,18 +479,17 @@ void Application::drawMenuBar() {
         ImGui::Separator();
 
         if (ImGui::BeginMenu("Speed")) {
-            struct { const char* label; int cycles; } presets[] = {
-                { "~60 kHz  (debug)",    1'000 },
-                { "~500 kHz",            8'333 },
-                { "~1 MHz",             16'667 },
-                { "~2 MHz  (real 8502)", 33'333 },
-            };
-            for (auto& p : presets) {
-                if (ImGui::MenuItem(p.label, nullptr,
-                                    cyclesPerFrame_ == p.cycles))
+            for (int i = 0; i < kSpeedPresetCount; ++i) {
+                const auto& p = kSpeedPresets[i];
+                if (ImGui::MenuItem(p.label, nullptr, cyclesPerFrame_ == p.cycles))
                     cyclesPerFrame_ = p.cycles;
             }
             ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Release Keyboard", "Ctrl+Shift+K", false, keyboardCaptured_)) {
+            releaseCaptureRequest_ = true;
+            machine_.clearKeys();
         }
 
         ImGui::EndMenu();
@@ -494,6 +500,8 @@ void Application::drawMenuBar() {
         ImGui::MenuItem("Screen",      nullptr, &showScreen_);
         ImGui::MenuItem("Terminal",    nullptr, &showTerminal_);
         ImGui::MenuItem("CPU State",   nullptr, &showCpuState_);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Fullscreen", "F11", fullscreen_)) toggleFullscreen();
         ImGui::EndMenu();
     }
 
@@ -537,14 +545,6 @@ void Application::drawMenuBar() {
         ImGui::EndMenu();
     }
 
-    ImGui::Separator();
-    const double effMHz = (cyclesPerFrame_ * 60.0) / 1'000'000.0;
-    ImGui::TextDisabled("  Cycles: %llu   PC: $%04X   %.2f MHz   %s",
-        (unsigned long long)cycleCount_,
-        (unsigned)machine_.cpu().getPC(),
-        effMHz,
-        emulatorRunning_ ? "RUNNING" : "PAUSED");
-
     ImGui::EndMainMenuBar();
 }
 
@@ -552,21 +552,8 @@ void Application::drawMenuBar() {
 // Screen panel
 // ---------------------------------------------------------------------------
 
-void Application::drawScreen() {
+void Application::updateScreenTexture() {
     auto info = machine_.screenInfo();
-
-    // Enforce a minimum window size of 1× native resolution so the image
-    // always fits without a scrollbar.
-    {
-        const float titleH = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
-        const float minW   = info.width  > 0 ? float(info.width)  : 320.0f;
-        const float minH   = info.height > 0 ? float(info.height) : 200.0f;
-        ImGui::SetNextWindowSizeConstraints({ minW, minH + titleH }, { FLT_MAX, FLT_MAX });
-    }
-
-    ImGui::Begin("Screen", &showScreen_,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
     if (info.pixels && info.width > 0 && info.height > 0) {
         // Recreate texture if screen dimensions changed (preset switch)
         if (info.width != screenTexW_ || info.height != screenTexH_) {
@@ -593,6 +580,33 @@ void Application::drawScreen() {
             if (vicActive) vic.clearDirty();
         }
     }
+}
+
+void Application::drawScreen() {
+    auto info = machine_.screenInfo();
+
+    // Enforce a minimum window size of 1× native resolution so the image
+    // always fits without a scrollbar.
+    {
+        const float titleH = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
+        const float minW   = info.width  > 0 ? float(info.width)  : 320.0f;
+        const float minH   = info.height > 0 ? float(info.height) : 200.0f;
+        ImGui::SetNextWindowSizeConstraints({ minW, minH + titleH }, { FLT_MAX, FLT_MAX });
+    }
+
+    ImGui::Begin("Screen", &showScreen_,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+    updateScreenTexture();
+
+    // Keyboard capture follows window focus. Ctrl+Shift+K drops focus.
+    if (releaseCaptureRequest_) {
+        ImGui::SetWindowFocus(nullptr);
+        releaseCaptureRequest_ = false;
+    }
+    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (keyboardCaptured_ && !focused) machine_.clearKeys();
+    keyboardCaptured_ = focused;
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     float  w     = info.width  > 0 ? float(info.width)  : 1.0f;
@@ -602,16 +616,10 @@ void Application::drawScreen() {
 
     ImGui::Image(static_cast<ImTextureID>(screenTex_), sz);
 
-    if (ImGui::IsItemClicked())
-        keyboardCaptured_ = true;
-
     if (keyboardCaptured_) {
         const ImVec2 p0 = ImGui::GetItemRectMin();
         const ImVec2 p1 = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddRect(p0, p1, ui::u32(ui::theme().ok), 0.0f, 0, 2.5f);
-        ui::TextOk("KEYBOARD ACTIVE  (Esc to release)");
-    } else {
-        ImGui::TextDisabled("Click screen to capture keyboard");
+        ImGui::GetWindowDrawList()->AddRect(p0, p1, ui::u32(ui::theme().accent), 0.0f, 0, 2.0f);
     }
 
     ImGui::End();

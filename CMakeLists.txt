@@ -103,6 +103,7 @@ set(SOURCES
     src/main.cpp
     src/gui/Application.cpp
     src/gui/ui/Theme.cpp
+    src/gui/Application_Shell.cpp
     src/gui/Application_Debugger.cpp
     src/gui/Application_Designer.cpp
     src/gui/Application_Presets.cpp

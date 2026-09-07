@@ -54,6 +54,7 @@ Zilog Z80:
 
 ### GUI
 - Dockable panel layout (Dear ImGui docking branch)
+- **Shell** — a toolbar under the menu bar (machine name, Power / Run / Pause / Step, speed, Warp on C64, keyboard-capture indicator, Fullscreen) and a status bar along the bottom (effective MHz, cycles, PC, run state, mounted media). **F11** toggles a fullscreen view that shows only the screen, integer-scaled
 - **Theme and fonts** — one dark theme defined in `src/gui/ui/Theme.h`; the accent colour follows the active machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds). Bundled OFL fonts: Chakra Petch for UI text, IBM Plex Mono for registers, hex and disassembly. Shared drawing helpers in `src/gui/ui/Widgets.h` keep hex formatting and status colours consistent across every panel. A redesign toward a Desk / Command Center layout is in progress; see `docs/ui-redesign-plan.md`
 - Standard menu bar — File / Emulator / View / Debug / Help
 - **Screen panel** — live framebuffer display; dimensions switch dynamically when the preset changes (400×280 for C64/VIC, 352×272 for ZX Spectrum/ULA); C64: 320×200 active area + 40 px border, character mode with embedded font, color RAM, fine scroll; Spectrum: 256×192 active area + 48 px / 40 px border, pixel+attribute rendering with flash, 16-colour palette (normal + bright)
@@ -67,7 +68,7 @@ Zilog Z80:
 - **Machine Designer panel** (View menu) — interactive address map: click Start/End addresses to edit inline (invalid values stay red, Tab commits like Enter, clicking away persists red so you can re-enter), drag `=` handle to reorder priority, Sort by Address, Reset to Defaults; validation highlights unreachable entries (orange) and invalid ranges (red), warns when no catch-all entry is present; **Contained Devices** section lists chips embedded inside container devices (VIC/SID/CIA inside C64IOSpace) with live computed addresses
 - **File → New Machine** — resets to a blank default map (MOS 8502, VIC+SID+CIA1+CIA2, 64 KB RAM); clears any active preset and stops the emulator
 - **ROM loading** (File → Load ROM) — native file dialog (macOS, Linux, Windows); supports raw `.bin` and Commodore `.prg`; resets CPU and jumps disassembler to load address
-- **Keyboard capture** — click the Screen panel to direct SDL key events to `Machine::keyEvent()`; each preset wires its own handler (C64 → CIA1 matrix, Spectrum → ULA matrix); Escape calls `Machine::clearKeys()` and releases capture; generic machines receive no key events until a handler is wired
+- **Keyboard capture** — follows focus: click the Screen panel and SDL key events go to `Machine::keyEvent()`; focusing another panel or pressing **Ctrl+Shift+K** releases and calls `Machine::clearKeys()`. Escape reaches the machine. Each preset wires its own handler (C64 → CIA1 matrix, Spectrum → ULA matrix); generic machines receive no key events until a handler is wired
 - **Machine config save / load** (File → Save / Load Machine Config) — persists the address-space wiring as a JSON file so machines can be recalled and shared; `cycles_per_frame` is written/read so emulator speed is restored automatically
 - **Bundled JSON presets** (File → Load Preset) — `presets/` folder next to the executable is scanned at startup; each `.json` file appears as a submenu entry; a generic ROM picker dialog collects the required ROM images and builds the machine; C64 preset auto-sets ~1 MHz clock speed
 - **C64IOSpace as designer device** — the C64 I/O dispatcher appears in the Machine Designer Add Device dropdown (`C64 I/O Space`) so custom machines can mount it manually
@@ -185,6 +186,8 @@ The UI layout is saved to `imgui_layout.ini` so panel positions persist between 
 | F6  | Pause emulator |
 | F8  | Reset (reloads reset vector, clears registers) |
 | F10 | Step one instruction |
+| F11 | Toggle fullscreen (screen only) |
+| Ctrl+Shift+K | Release the keyboard back to the UI |
 
 ---
 
