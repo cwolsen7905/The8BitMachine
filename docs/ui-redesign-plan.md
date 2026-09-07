@@ -133,3 +133,42 @@ but they are scheduled separately.
   TODO.md. Phase 4 ships pixel-sharp integer scaling only.
 - **Machines card thumbnails**: rendered live from each machine's own
   boot screen, no static image assets.
+
+## Testing status (2026-09-06, end of day)
+
+Branch `feature/ui-redesign`, 12 commits ahead of `dev`, nothing merged.
+Build is clean; last verified run was healthy (main thread idle in vsync).
+
+**Verified by eye so far:** fonts crisp; toolbar, status bar, fullscreen
+(Ctrl+Shift+F), keyboard capture; Machines screen incl. Apple IIe card
+ellipsis; Desk incl. controls above the bezel and 2x fitting; Command
+Center grid, splitters, tabs; Machine pane Map / Parts.
+
+**Open issue — one freeze.** The app locked up once, the user believes
+when they tried to run the emulator (Run button, F5, or Power On; screen
+and mode not recorded). Not reproduced since. Next time it happens:
+
+1. Leave it frozen. Do not force-quit.
+2. In a terminal: `sample $(pgrep -f the-8-bit-machine.app/Contents/MacOS) 3 -file /tmp/t8bm-freeze.txt`
+3. The main-thread call graph at the top of that file names the stuck
+   line. A deadlock will show two threads in `pthread_mutex_lock` /
+   `__psynch_mutexwait`; a spin will show one frame repeated.
+
+Candidates to check if it reproduces: SID `mutex_` between the audio
+callback and the SID chip tab (now drawn every frame in the Chips pane);
+the emulator loop after `cyclesPerFrame_` restore; anything in
+`updateScreenTexture()` being called twice per frame (Machines card and
+Desk both call it).
+
+**Still to exercise:**
+- Spectrum and Apple IIe presets in both modes (ROMs needed)
+- Drag-and-drop of a `.d64` from Finder onto the window
+- Full quit and relaunch: splits, tabs, monitor scale, mode restored
+- Parts tab forms (moved, not rewritten): add a ROM file, Banked RAM,
+  Switchable Region, Bank Controller
+- Breaks tab: add a breakpoint by address, hit it, click it to navigate
+- Save Machine Config, then load it from the Recent row
+
+**When testing is done:** merge `feature/ui-redesign` into `dev`
+(fast-forward is fine), leave the CHANGELOG under `[Unreleased]`, and
+decide the version at release time per the shipping rules in CLAUDE.md.
