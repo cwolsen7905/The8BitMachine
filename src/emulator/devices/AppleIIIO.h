@@ -34,7 +34,7 @@ public:
     std::string statusLine() const           override;
 
     // IHasPanel
-    void    drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // -----------------------------------------------------------------------
     // Keyboard — called by Machine key handler on key-down

@@ -38,7 +38,7 @@ public:
     bool               activity()        const override { return motorOn_; }
 
     // IHasPanel
-    void drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
 private:
     // -----------------------------------------------------------------------

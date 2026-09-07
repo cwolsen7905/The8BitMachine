@@ -54,7 +54,7 @@ public:
     std::string statusLine()           const override;
 
     // IHasPanel
-    void    drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // -----------------------------------------------------------------------
     // Port I/O — called by CPUZ80 port handlers set in buildSpectrumPreset

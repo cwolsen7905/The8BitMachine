@@ -88,9 +88,7 @@ void EpyxFastLoad::eject() {
 // IHasPanel
 // ---------------------------------------------------------------------------
 
-void EpyxFastLoad::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 320.f, 160.f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void EpyxFastLoad::drawPanelContent() {
 
     ImGui::TextUnformatted("Epyx FastLoad Cartridge");
     ImGui::Separator();
@@ -104,6 +102,4 @@ void EpyxFastLoad::drawPanel(const char* title, bool* open) {
         if (romEnabled_)
             ImGui::Text("Timeout : %d cycles", cyclesUntilDisable_);
     }
-
-    ImGui::End();
 }

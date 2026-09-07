@@ -41,7 +41,7 @@ public:
     std::string statusLine() const override;
 
     // IHasPanel
-    void        drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // Callback fired when an unmasked interrupt fires.
     std::function<void()> onIRQ;

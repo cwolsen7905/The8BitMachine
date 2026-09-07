@@ -395,41 +395,9 @@ void Application::render() {
         drawModals();
         return;
     }
-    drawDockSpace();
-    if (showScreen_)   drawScreen();
-    if (showTerminal_) drawTerminal();
-    if (showCpuState_) drawCpuState();
-    if (showDisasm_)       drawDisassembler();
-    if (showBreakpoints_)  drawBreakpoints();
-    if (showWatchpoints_)  drawWatchpoints();
-    if (showMemView_)      drawMemoryViewer();
-    if (showDesigner_) drawMachineDesigner();
+    drawCommandCenter();
     if (showPresetDialog_) drawPresetDialog();
     drawModals();
-
-    // Per-device panels — uses panelDevices() so fixed chips are found even
-    // when they are not direct bus entries (e.g. inside C64IOSpace).
-    for (const auto& entry : machine_.panelDevices()) {
-        auto it = devicePanelVisible_.find(entry.device);
-        if (it == devicePanelVisible_.end() || !it->second) continue;
-        bool open = true;
-        entry.panel->drawPanel(entry.label.c_str(), &open);
-        // Keyboard matrix injected as a collapsible section in the owning device panel.
-        if (entry.device == &machine_.cia1())
-            injectC64KeyMatrix(entry.label.c_str(), &open);
-        else if (entry.device == &machine_.ula())
-            injectSpectrumKeyMatrix(entry.label.c_str(), &open);
-        if (!open) devicePanelVisible_[entry.device] = false;
-    }
-
-    // Peripheral panels
-    for (IPeripheral* p : peripherals_) {
-        auto* hp = dynamic_cast<IHasPanel*>(p);
-        if (!hp) continue;
-        bool& vis = peripheralPanelVisible_[p];
-        if (!vis) continue;
-        hp->drawPanel(p->peripheralName(), &vis);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -507,39 +475,25 @@ void Application::drawMenuBar() {
 
     // View ----------------------------------------------------------------
     if (ImGui::BeginMenu("View")) {
-        ImGui::MenuItem("Screen",      nullptr, &showScreen_);
-        ImGui::MenuItem("Terminal",    nullptr, &showTerminal_);
-        ImGui::MenuItem("CPU State",   nullptr, &showCpuState_);
+        if (ImGui::MenuItem("Machines", nullptr, showMachines_)) showMachines_ = !showMachines_;
+        if (ImGui::MenuItem("Desk", nullptr, uiMode_ == UIMode::Desk && !showMachines_)) {
+            uiMode_ = UIMode::Desk; showMachines_ = false;
+        }
+        if (ImGui::MenuItem("Command Center", nullptr, uiMode_ == UIMode::CommandCenter && !showMachines_)) {
+            uiMode_ = UIMode::CommandCenter; showMachines_ = false;
+        }
         ImGui::Separator();
+        if (ImGui::BeginMenu("Monitor Scale")) {
+            const char* labels[] = { "Fit", "1x", "2x", "3x", "4x" };
+            for (int i = 0; i < 5; ++i)
+                if (ImGui::MenuItem(labels[i], nullptr, deskScale_ == i)) deskScale_ = i;
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("Fullscreen", "F11 / Ctrl+Shift+F", fullscreen_)) toggleFullscreen();
         ImGui::EndMenu();
     }
 
-    // Machine -------------------------------------------------------------
-    if (ImGui::BeginMenu("Machine")) {
-        ImGui::MenuItem("Machine Designer", nullptr, &showDesigner_);
-
-        // Device panels — fixed chips + any designer-added devices with panels.
-        const auto panels = machine_.panelDevices();
-        if (!panels.empty()) ImGui::Separator();
-        for (const auto& entry : panels) {
-            bool& vis = devicePanelVisible_[entry.device];
-            ImGui::MenuItem(entry.label.c_str(), nullptr, &vis);
-        }
-
-        ImGui::EndMenu();
-    }
-
-    // Debug ---------------------------------------------------------------
     drawPeripheralsMenu();
-
-    if (ImGui::BeginMenu("Debug")) {
-        ImGui::MenuItem("Disassembler",    nullptr, &showDisasm_);
-        ImGui::MenuItem("Breakpoints",     nullptr, &showBreakpoints_);
-        ImGui::MenuItem("Watchpoints",     nullptr, &showWatchpoints_);
-        ImGui::MenuItem("Memory Viewer",   nullptr, &showMemView_);
-        ImGui::EndMenu();
-    }
 
     // Help ----------------------------------------------------------------
     if (ImGui::BeginMenu("Help")) {
@@ -592,31 +546,27 @@ void Application::updateScreenTexture() {
     }
 }
 
-void Application::drawScreen() {
-    auto info = machine_.screenInfo();
-
-    // Enforce a minimum window size of 1× native resolution so the image
-    // always fits without a scrollbar.
-    {
-        const float titleH = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
-        const float minW   = info.width  > 0 ? float(info.width)  : 320.0f;
-        const float minH   = info.height > 0 ? float(info.height) : 200.0f;
-        ImGui::SetNextWindowSizeConstraints({ minW, minH + titleH }, { FLT_MAX, FLT_MAX });
-    }
-
-    ImGui::Begin("Screen", &showScreen_,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
-    updateScreenTexture();
-
-    // Keyboard capture follows window focus. Ctrl+Shift+K drops focus.
+// Capture rule shared by the Desk glass and the Command Center screen pane:
+// clicking the screen image captures, clicking anywhere else releases, and
+// Ctrl+Shift+K releases explicitly. Call right after drawing the image.
+void Application::updateKeyboardCaptureFromImage() {
     if (releaseCaptureRequest_) {
-        ImGui::SetWindowFocus(nullptr);
         releaseCaptureRequest_ = false;
+        if (keyboardCaptured_) { keyboardCaptured_ = false; machine_.clearKeys(); }
+        return;
     }
-    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (keyboardCaptured_ && !focused) machine_.clearKeys();
-    keyboardCaptured_ = focused;
+    if (ImGui::IsItemClicked()) {
+        keyboardCaptured_ = true;
+    } else if (keyboardCaptured_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+               && !ImGui::IsItemHovered()) {
+        keyboardCaptured_ = false;
+        machine_.clearKeys();
+    }
+}
+
+void Application::drawScreenContent() {
+    auto info = machine_.screenInfo();
+    updateScreenTexture();
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     float  w     = info.width  > 0 ? float(info.width)  : 1.0f;
@@ -624,23 +574,24 @@ void Application::drawScreen() {
     float  scale = std::min(avail.x / w, avail.y / h);
     const ImVec2 sz{ w * scale, h * scale };
 
+    // Centre the image in the pane.
+    const ImVec2 c = ImGui::GetCursorPos();
+    ImGui::SetCursorPos({ c.x + (avail.x - sz.x) * 0.5f, c.y + (avail.y - sz.y) * 0.5f });
     ImGui::Image(static_cast<ImTextureID>(screenTex_), sz);
+    updateKeyboardCaptureFromImage();
 
     if (keyboardCaptured_) {
         const ImVec2 p0 = ImGui::GetItemRectMin();
         const ImVec2 p1 = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddRect(p0, p1, ui::u32(ui::theme().accent), 0.0f, 0, 2.0f);
     }
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // Terminal panel
 // ---------------------------------------------------------------------------
 
-void Application::drawTerminal() {
-    ImGui::Begin("Terminal", &showTerminal_);
+void Application::drawLogContent() {
 
     const float footerH = ImGui::GetStyle().ItemSpacing.y
                         + ImGui::GetFrameHeightWithSpacing();
@@ -673,17 +624,13 @@ void Application::drawTerminal() {
         std::memset(termInput_, 0, sizeof(termInput_));
         ImGui::SetKeyboardFocusHere(-1);
     }
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // CPU State panel
 // ---------------------------------------------------------------------------
 
-void Application::drawCpuState() {
-    ImGui::SetNextWindowSizeConstraints({ 200.0f, 180.0f }, { 400.0f, 500.0f });
-    ImGui::Begin("CPU State", &showCpuState_);
+void Application::drawCpuContent() {
 
     ICPU& cpu = machine_.cpu();
     const uint8_t p = cpu.regP();
@@ -716,8 +663,6 @@ void Application::drawCpuState() {
     ImGui::Separator();
     ImGui::Text("Cycles  %llu", (unsigned long long)cycleCount_);
     ImGui::PopFont();
-
-    ImGui::End();
 }
 
 
@@ -892,7 +837,7 @@ void Application::loadRomDialog() {
     emulatorRunning_ = false;
     disasmViewAddr_  = loadAddr;
     disasmFollowPC_  = true;
-    showDisasm_      = true;
+    ccDebugTab_      = 0;   // show the disassembly
 
     const size_t slash     = path.find_last_of("/\\");
     const std::string filename = slash != std::string::npos ? path.substr(slash + 1) : path;
@@ -946,37 +891,18 @@ void Application::saveUIState(const std::string& path) {
     }
 
     json ui;
-    ui["show_screen"]      = showScreen_;
-    ui["show_terminal"]    = showTerminal_;
-    ui["show_cpu_state"]   = showCpuState_;
-    ui["show_disasm"]      = showDisasm_;
-    ui["show_mem_view"]    = showMemView_;
-    ui["show_breakpoints"] = showBreakpoints_;
-    ui["show_watchpoints"] = showWatchpoints_;
-    ui["show_designer"]    = showDesigner_;
     ui["disasm_follow_pc"] = disasmFollowPC_;
     ui["mem_follow_pc"]    = memViewFollowPC_;
     ui["allow_rom_edit"]   = allowRomEdit_;
 
-    json devPanels = json::object();
-    for (const auto& e : machine_.bus().devices()) {
-        auto it = devicePanelVisible_.find(e.device);
-        if (it != devicePanelVisible_.end())
-            devPanels[e.label] = it->second;
-    }
-    ui["device_panels"] = devPanels;
-
-    json periphPanels = json::object();
     json periphImages = json::object();
     for (auto* p : peripherals_) {
-        const std::string name = p->peripheralName();
-        auto it = peripheralPanelVisible_.find(p);
-        if (it != peripheralPanelVisible_.end())
-            periphPanels[name] = it->second;
         if (!p->mountedImage().empty())
-            periphImages[name] = p->mountedImage();
+            periphImages[p->peripheralName()] = p->mountedImage();
     }
-    ui["peripheral_panels"]  = periphPanels;
+    ui["cc_split_x"]     = ccSplitX_;
+    ui["cc_split_y"]     = ccSplitY_;
+    ui["cc_debug_tab"]   = ccDebugTab_;
     ui["peripheral_images"]  = periphImages;
     ui["drive1541_warp"]     = drive1541_.warpEnabled();
 
@@ -988,7 +914,7 @@ void Application::saveUIState(const std::string& path) {
         if (!m.empty()) presetRoms[type] = m;
     }
     ui["preset_roms"]    = presetRoms;
-    ui["ui_mode"]        = (uiMode_ == UIMode::Desk) ? "desk" : "panels";
+    ui["ui_mode"]        = (uiMode_ == UIMode::Desk) ? "desk" : "command_center";
     ui["desk_scale"]     = deskScale_;
     ui["recent_configs"] = recentConfigs_;
 
@@ -1024,19 +950,11 @@ void Application::loadUIState(const std::string& path) {
     if (!root.contains("ui")) return;
     const json& ui = root["ui"];
 
-    showScreen_      = ui.value("show_screen",      showScreen_);
-    showTerminal_    = ui.value("show_terminal",     showTerminal_);
-    showCpuState_    = ui.value("show_cpu_state",    showCpuState_);
-    showDisasm_      = ui.value("show_disasm",       showDisasm_);
-    showMemView_     = ui.value("show_mem_view",     showMemView_);
-    showBreakpoints_ = ui.value("show_breakpoints",  showBreakpoints_);
-    showWatchpoints_ = ui.value("show_watchpoints",  showWatchpoints_);
-    showDesigner_    = ui.value("show_designer",     showDesigner_);
     disasmFollowPC_  = ui.value("disasm_follow_pc",  disasmFollowPC_);
     memViewFollowPC_ = ui.value("mem_follow_pc",     memViewFollowPC_);
     allowRomEdit_    = ui.value("allow_rom_edit",    allowRomEdit_);
 
-    uiMode_    = (ui.value("ui_mode", "desk") == "desk") ? UIMode::Desk : UIMode::Panels;
+    uiMode_    = (ui.value("ui_mode", "desk") == "desk") ? UIMode::Desk : UIMode::CommandCenter;
     deskScale_ = ui.value("desk_scale", deskScale_);
 
     if (ui.contains("preset_roms") && ui["preset_roms"].is_object()) {
@@ -1052,21 +970,9 @@ void Application::loadUIState(const std::string& path) {
             if (v.is_string()) recentConfigs_.push_back(v.get<std::string>());
     }
 
-    if (ui.contains("device_panels") && ui["device_panels"].is_object()) {
-        for (const auto& e : machine_.bus().devices()) {
-            const auto& dp = ui["device_panels"];
-            if (dp.contains(e.label))
-                devicePanelVisible_[e.device] = dp[e.label].get<bool>();
-        }
-    }
-
-    if (ui.contains("peripheral_panels") && ui["peripheral_panels"].is_object()) {
-        const auto& pp = ui["peripheral_panels"];
-        for (auto* p : peripherals_) {
-            if (pp.contains(p->peripheralName()))
-                peripheralPanelVisible_[p] = pp[p->peripheralName()].get<bool>();
-        }
-    }
+    ccSplitX_   = ui.value("cc_split_x",   ccSplitX_);
+    ccSplitY_   = ui.value("cc_split_y",   ccSplitY_);
+    ccDebugTab_ = ui.value("cc_debug_tab", ccDebugTab_);
 
     if (ui.contains("peripheral_images") && ui["peripheral_images"].is_object()) {
         const auto& pi = ui["peripheral_images"];
@@ -1283,13 +1189,7 @@ void Application::handleDroppedFile(const std::string& path) {
 void Application::drawPeripheralEntry(IPeripheral* p) {
     ImGui::PushID(p);
 
-    // Panel toggle (if the peripheral has one)
-    if (dynamic_cast<IHasPanel*>(p)) {
-        bool& vis = peripheralPanelVisible_[p];
-        ImGui::MenuItem(p->peripheralName(), nullptr, &vis);
-    } else {
-        ImGui::TextDisabled("%s", p->peripheralName());
-    }
+    ImGui::TextDisabled("%s", p->peripheralName());
 
     // Mount / Eject sub-menu
     if (ImGui::BeginMenu("  Image")) {

@@ -201,8 +201,7 @@ void DiskII::encodeTrack(int trackNum, const uint8_t* sectors16) {
 }
 
 // ---------------------------------------------------------------------------
-void DiskII::drawPanel(const char* title, bool* open) {
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void DiskII::drawPanelContent() {
 
     ImGui::Text("Image  : %s", imagePath_.empty() ? "(none)" : imagePath_.c_str());
     ImGui::Text("Motor  : %s", motorOn_ ? "ON" : "off");
@@ -214,6 +213,4 @@ void DiskII::drawPanel(const char* title, bool* open) {
         ImGui::Separator();
         ImGui::TextColored(ui::theme().err, "Error: %s", mountError_.c_str());
     }
-
-    ImGui::End();
 }

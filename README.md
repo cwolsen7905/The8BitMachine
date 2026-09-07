@@ -17,7 +17,7 @@ The default machine that ships out of the box is a **MOS 8502** system (the CPU 
 ## Current State  (v0.35.0)
 
 ### Machine Designer
-- **`IBusDevice` interface** — any chip or peripheral implements `reset()`, `clock()`, `read(offset)`, `write(offset, value)`, and `statusLine()` for the designer panel. Devices that expose an ImGui debug panel also implement the separate **`IHasPanel`** interface (`drawPanel()`), keeping UI knowledge out of the core device contract
+- **`IBusDevice` interface** — any chip or peripheral implements `reset()`, `clock()`, `read(offset)`, `write(offset, value)`, and `statusLine()` for the designer panel. Devices that expose an ImGui debug panel also implement the separate **`IHasPanel`** interface (`drawPanelContent()`), keeping UI knowledge out of the core device contract
 - **`ICPU` interface** — any CPU implements `reset()`, `clock()`, `irq()`, `nmi()`, `complete()`, `stateString()`
 - **Dynamic address-space map** — devices are registered with `bus.addDevice(start, end, device)` in priority order; unmatched reads return `$FF` (open bus)
 - **Machine class** — owns device instances, builds the default address map, exposes typed accessors for the UI
@@ -53,9 +53,10 @@ Zilog Z80:
 - Port I/O callbacks: `setPortHandlers(read, write)` for IN/OUT routing
 
 ### GUI
-- Dockable panel layout (Dear ImGui docking branch)
+- Two modes in one window: **Desk** and **Command Center** (Dear ImGui, no floating windows)
 - **Machines screen** — the launch screen: a card per bundled preset with ROM readiness and a one-click **Power On** once its ROMs have been supplied (paths remembered per preset in the session), a **Design your own** card, and a **Recent** row of saved machine configs. Always opens at launch; the Machines toolbar button brings it back any time
-- **Desk mode** — a monitor bezel around the live screen with a power light and Fit / 1x–4x scale buttons, and the machine's peripherals beside it as devices with activity lights, Eject / Swap, and drop targets; drag a `.d64`, `.t64`, `.dsk` or `.bin` onto the window to mount it. The toolbar's **Desk / Panels** switch flips to the dockable tool windows
+- **Command Center** — builder and debugger in one fixed grid: Screen, Disassembly / Memory / Breaks tabs, the Machine pane, and CPU, Chips (every chip and peripheral panel as a tab, plus the keyboard matrix) and Log. Two draggable splitters, remembered across sessions. Nothing floats
+- **Desk mode** — a monitor bezel around the live screen with a power light and Fit / 1x–4x scale buttons, and the machine's peripherals beside it as devices with activity lights, Eject / Swap, and drop targets; drag a `.d64`, `.t64`, `.dsk` or `.bin` onto the window to mount it. The toolbar's **Desk / Command Center** switch flips between the two modes
 - **Shell** — a toolbar under the menu bar (machine name, Power / Run / Pause / Step, speed, Warp on C64, keyboard-capture indicator, Fullscreen) and a status bar along the bottom (effective MHz, cycles, PC, run state, mounted media). **F11** (or **Ctrl+Shift+F**) toggles a fullscreen view that shows only the screen, integer-scaled
 - **Theme and fonts** — one dark theme defined in `src/gui/ui/Theme.h`; the accent colour follows the active machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds). Bundled OFL fonts: Chakra Petch for UI text, IBM Plex Mono for registers, hex and disassembly. Shared drawing helpers in `src/gui/ui/Widgets.h` keep hex formatting and status colours consistent across every panel. A redesign toward a Desk / Command Center layout is in progress; see `docs/ui-redesign-plan.md`
 - Standard menu bar — File / Emulator / View / Debug / Help

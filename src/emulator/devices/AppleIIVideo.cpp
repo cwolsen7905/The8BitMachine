@@ -309,9 +309,7 @@ void AppleIIVideo::renderFrame() {
 // Panel
 // ============================================================================
 
-void AppleIIVideo::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 280.0f, 160.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void AppleIIVideo::drawPanelContent() {
 
     if (ImGui::CollapsingHeader("Video Mode", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Text("Mode:   %s", textMode_ ? "Text" : (hiRes_ ? "Hi-Res" : "Lo-Res"));
@@ -319,8 +317,6 @@ void AppleIIVideo::drawPanel(const char* title, bool* open) {
         ImGui::Text("Mixed:  %s", mixed_ ? "Yes" : "No");
         ImGui::Text("Frame:  %d", frameCount_);
     }
-
-    ImGui::End();
 }
 
 std::string AppleIIVideo::statusLine() const {

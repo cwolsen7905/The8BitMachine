@@ -14,9 +14,9 @@
 
 namespace {
 
-constexpr float kBezel        = 28.0f;   // bezel thickness around the screen
+constexpr float kBezel        = 20.0f;   // bezel thickness around the screen
 constexpr float kBezelRound   = 18.0f;
-constexpr float kControlsH    = 30.0f;   // row under the screen (LED, scale)
+constexpr float kControlsH    = 26.0f;   // row above the monitor (LED, scale)
 constexpr float kSideW        = 300.0f;  // peripheral column
 constexpr float kSideGap      = 36.0f;
 
@@ -29,6 +29,16 @@ std::string fileBase(const std::string& path) {
 
 // ---------------------------------------------------------------------------
 
+// The scale actually used: the chosen integer scale, clamped to the largest
+// whole multiple that fits so the monitor (and its controls) never leave the
+// window. "Fit" (0) picks that largest multiple directly.
+float Application::deskEffectiveScale(float availW, float availH, float sw, float sh) const {
+    const float fit = std::floor(std::min(availW / sw, availH / sh));
+    if (fit < 1.0f) return std::min(availW / sw, availH / sh);   // tiny window: shrink
+    if (deskScale_ <= 0) return fit;
+    return std::min(float(deskScale_), fit);
+}
+
 void Application::drawDeskMonitor(float maxW, float maxH) {
     const ui::Palette& t = ui::theme();
     updateScreenTexture();
@@ -37,20 +47,54 @@ void Application::drawDeskMonitor(float maxW, float maxH) {
     const float sw = info.width  > 0 ? float(info.width)  : 320.0f;
     const float sh = info.height > 0 ? float(info.height) : 200.0f;
 
-    // Screen size: integer scale, or the largest whole multiple that fits.
     const float availW = maxW - kBezel * 2.0f;
     const float availH = maxH - kBezel * 2.0f - kControlsH - 8.0f;
-    float scale = deskScale_ > 0 ? float(deskScale_)
-                                 : std::floor(std::min(availW / sw, availH / sh));
-    if (scale < 1.0f) scale = std::min(availW / sw, availH / sh);   // tiny window: shrink
+    const float scale = deskEffectiveScale(availW, availH, sw, sh);
     const ImVec2 sz { sw * scale, sh * scale };
+    const ImVec2 bezelSz { sz.x + kBezel * 2.0f, sz.y + kBezel * 2.0f };
 
-    const ImVec2 bezelSz { sz.x + kBezel * 2.0f, sz.y + kBezel * 2.0f + kControlsH + 8.0f };
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 p1 { p0.x + bezelSz.x, p0.y + bezelSz.y };
+    const ImVec2 top = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
+    // Controls row above the monitor: power light left, scale right.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 4.0f));
+    {
+        ImGui::SetCursorScreenPos({ top.x + 4.0f, top.y + 3.0f });
+        const ImVec4 led = emulatorRunning_ ? t.ok : t.textMuted;
+        ui::StatusDot(led, 4.0f);
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextDisabled(emulatorRunning_ ? "POWER" : "STANDBY");
+
+        const char* labels[] = { "Fit", "1x", "2x", "3x", "4x" };
+        const int   n = int(sizeof(labels) / sizeof(labels[0]));
+        float w = 0.0f;
+        for (int i = 0; i < n; ++i) w += ImGui::CalcTextSize(labels[i]).x + 16.0f + 4.0f;
+        ImGui::SameLine(bezelSz.x - w);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 3.0f));
+        const int fitScale = int(std::floor(std::min(availW / sw, availH / sh)));
+        for (int i = 0; i < n; ++i) {
+            const bool on   = (deskScale_ == i);
+            const bool fits = (i == 0) || (i <= fitScale);
+            if (on) {
+                ImGui::PushStyleColor(ImGuiCol_Button, t.tintSelect);
+                ImGui::PushStyleColor(ImGuiCol_Text,   t.accent);
+            } else if (!fits) {
+                ImGui::PushStyleColor(ImGuiCol_Text, t.borderStrong);
+            }
+            if (ImGui::SmallButton(labels[i])) deskScale_ = i;
+            if (on || !fits) ImGui::PopStyleColor(on ? 2 : 1);
+            if (!fits && ImGui::IsItemHovered())
+                ImGui::SetTooltip("Too large for this window; showing %dx", std::max(fitScale, 1));
+            if (i + 1 < n) ImGui::SameLine();
+        }
+        ImGui::PopStyleVar(2);
+    }
+    ImGui::PopStyleVar();
+
     // Bezel with a soft drop shadow.
+    const ImVec2 p0 { top.x, top.y + kControlsH + 8.0f };
+    const ImVec2 p1 { p0.x + bezelSz.x, p0.y + bezelSz.y };
     dl->AddRectFilled({ p0.x + 6.0f, p0.y + 14.0f }, { p1.x + 6.0f, p1.y + 14.0f },
                       IM_COL32(0, 0, 0, 110), kBezelRound + 4.0f);
     dl->AddRectFilled(p0, p1, ui::u32(t.panelAlt), kBezelRound);
@@ -65,44 +109,13 @@ void Application::drawDeskMonitor(float maxW, float maxH) {
     else
         ImGui::Dummy(sz);
 
-    // Capture: click the glass to type; focus elsewhere or Ctrl+Shift+K releases.
-    if (ImGui::IsItemClicked()) keyboardCaptured_ = true;
+    // Capture: click the glass to type; click elsewhere or Ctrl+Shift+K releases.
+    updateKeyboardCaptureFromImage();
     if (keyboardCaptured_)
         dl->AddRect({ s0.x - 2.0f, s0.y - 2.0f }, { s0.x + sz.x + 2.0f, s0.y + sz.y + 2.0f },
                     ui::u32(t.accent), 6.0f, 0, 2.0f);
 
-    // Controls row under the glass.
-    ImGui::SetCursorScreenPos({ s0.x, s0.y + sz.y + 12.0f });
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 4.0f));
-    {
-        const ImVec4 led = emulatorRunning_ ? t.ok : t.textMuted;
-        ui::StatusDot(led, 4.0f);
-        ImGui::SameLine(0.0f, 6.0f);
-        ImGui::TextDisabled(emulatorRunning_ ? "POWER" : "STANDBY");
-
-        // Scale selector, right-aligned in the bezel.
-        const char* labels[] = { "Fit", "1x", "2x", "3x", "4x" };
-        const int   n = int(sizeof(labels) / sizeof(labels[0]));
-        float w = 0.0f;
-        for (int i = 0; i < n; ++i) w += ImGui::CalcTextSize(labels[i]).x + 16.0f + 4.0f;
-        ImGui::SameLine(sz.x - w + 8.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 0.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 3.0f));
-        for (int i = 0; i < n; ++i) {
-            const bool on = (deskScale_ == i);
-            if (on) {
-                ImGui::PushStyleColor(ImGuiCol_Button, t.tintSelect);
-                ImGui::PushStyleColor(ImGuiCol_Text,   t.accent);
-            }
-            if (ImGui::SmallButton(labels[i])) deskScale_ = i;
-            if (on) ImGui::PopStyleColor(2);
-            if (i + 1 < n) ImGui::SameLine();
-        }
-        ImGui::PopStyleVar(2);
-    }
-    ImGui::PopStyleVar();
-
-    ImGui::SetCursorScreenPos({ p0.x, p1.y });
+    ImGui::SetCursorScreenPos({ top.x, p1.y });
     ImGui::Dummy({ bezelSz.x, 0.0f });
 }
 
@@ -236,19 +249,8 @@ void Application::drawDesk() {
         pos, { pos.x + size.x, pos.y + size.y },
         ui::u32(t.panel), ui::u32(t.panel), ui::u32(t.bg), ui::u32(t.bg));
 
-    // Keyboard capture follows this window's focus; release on request.
-    if (releaseCaptureRequest_) {
-        ImGui::SetWindowFocus(nullptr);
-        releaseCaptureRequest_ = false;
-        keyboardCaptured_ = false;
-    }
-    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && keyboardCaptured_) {
-        keyboardCaptured_ = false;
-        machine_.clearKeys();
-    }
-
     const bool  hasSide = !peripherals_.empty();
-    const float pad     = 32.0f;
+    const float pad     = 16.0f;
     const float sideW   = hasSide ? (kSideW + kSideGap) : 0.0f;
     const float monMaxW = size.x - pad * 2.0f - sideW;
     const float monMaxH = size.y - pad * 2.0f;
@@ -257,11 +259,8 @@ void Application::drawDesk() {
     const auto info = machine_.screenInfo();
     const float sw = info.width  > 0 ? float(info.width)  : 320.0f;
     const float sh = info.height > 0 ? float(info.height) : 200.0f;
-    float scale = deskScale_ > 0 ? float(deskScale_)
-                                 : std::floor(std::min((monMaxW - kBezel * 2.0f) / sw,
-                                                       (monMaxH - kBezel * 2.0f - kControlsH - 8.0f) / sh));
-    if (scale < 1.0f) scale = std::min((monMaxW - kBezel * 2.0f) / sw,
-                                       (monMaxH - kBezel * 2.0f - kControlsH - 8.0f) / sh);
+    const float scale = deskEffectiveScale(monMaxW - kBezel * 2.0f,
+                                           monMaxH - kBezel * 2.0f - kControlsH - 8.0f, sw, sh);
     const float monW = sw * scale + kBezel * 2.0f;
     const float monH = sh * scale + kBezel * 2.0f + kControlsH + 8.0f;
 

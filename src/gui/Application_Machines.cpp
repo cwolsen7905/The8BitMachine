@@ -154,7 +154,7 @@ void Application::drawMachines() {
                 confirm("Start a new machine? The current address map and CPU "
                         "state will be cleared.", [this] {
                     newMachine();
-                    showDesigner_ = true;
+                    uiMode_ = UIMode::CommandCenter;
                 });
             }
         } else {

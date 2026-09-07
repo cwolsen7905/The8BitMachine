@@ -54,7 +54,7 @@ public:
     // -----------------------------------------------------------------------
     // IHasPanel
     // -----------------------------------------------------------------------
-    void drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // Returns file data as [lo(loadAddr), hi(loadAddr), data...] for warp load.
     // name is ASCII (already PETSCII-converted); "*" loads the first PRG.

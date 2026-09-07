@@ -359,9 +359,7 @@ void SID6581::generateSamples(float* out, int frames, float sampleRate) {
 // ImGui panel
 // ---------------------------------------------------------------------------
 
-void SID6581::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 380.0f, 380.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void SID6581::drawPanelContent() {
 
     uint8_t r[NUM_REGS];
     { std::lock_guard<std::mutex> lock(mutex_); std::memcpy(r, regs_, NUM_REGS); }
@@ -453,6 +451,4 @@ void SID6581::drawPanel(const char* title, bool* open) {
             (r[REG_RES_FILT] & 0x02) ? "Y" : "N",
             (r[REG_RES_FILT] & 0x04) ? "Y" : "N");
     }
-
-    ImGui::End();
 }

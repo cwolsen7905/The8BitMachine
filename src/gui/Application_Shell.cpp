@@ -190,7 +190,7 @@ void Application::drawToolbar() {
 
     // Right side ------------------------------------------------------------
     {
-        const float rightW = 400.0f;
+        const float rightW = 470.0f;
         ImGui::SameLine(ImGui::GetWindowWidth() - rightW);
 
         // Mode switch: Desk | Panels
@@ -208,7 +208,7 @@ void Application::drawToolbar() {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
         modeButton("Desk",   UIMode::Desk);
         ImGui::SameLine();
-        modeButton("Panels", UIMode::Panels);
+        modeButton("Command Center", UIMode::CommandCenter);
         ImGui::PopStyleVar();
         ImGui::SameLine(0.0f, 16.0f);
 
@@ -257,32 +257,6 @@ void Application::drawStatusBar() {
     }
 
     ImGui::PopFont();
-    ImGui::End();
-}
-
-// ---------------------------------------------------------------------------
-// Dock area — everything between the toolbar and the status bar
-// ---------------------------------------------------------------------------
-
-void Application::drawDockSpace() {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const ImVec2 pos  { vp->WorkPos.x, vp->WorkPos.y + kToolbarH };
-    const ImVec2 size { vp->WorkSize.x, vp->WorkSize.y - kToolbarH - kStatusH };
-
-    ImGui::SetNextWindowPos(pos);
-    ImGui::SetNextWindowSize(size);
-    ImGui::SetNextWindowViewport(vp->ID);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::theme().bg);
-    ImGui::Begin("##dockhost", nullptr,
-                 kBarFlags | ImGuiWindowFlags_NoBackground);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-
-    const ImGuiID dockId = ImGui::GetID("MainDockSpace");
-    ImGui::DockSpace(dockId, { 0.0f, 0.0f }, ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::End();
 }
 

@@ -86,7 +86,7 @@ public:
     void        write(uint16_t offset, uint8_t value) override;
 
     // IHasPanel
-    void        drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
     std::string statusLine() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         std::ostringstream s;

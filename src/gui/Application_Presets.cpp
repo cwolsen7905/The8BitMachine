@@ -271,7 +271,6 @@ bool Application::buildActivePreset() {
 
 void Application::rewirePeripherals(const std::string& presetType) {
     peripherals_.clear();
-    peripheralPanelVisible_.clear();
 
     // Shell identity: name from the matching bundled preset, if any.
     activePresetType_  = presetType;
@@ -287,14 +286,12 @@ void Application::rewirePeripherals(const std::string& presetType) {
 
     if (presetType == "apple2e") {
         peripherals_.push_back(&machine_.diskII());
-        peripheralPanelVisible_[&machine_.diskII()] = false;
     }
 
     if (presetType == "c64") {
         machine_.cia1().enableJoystickPorts();
         machine_.cia2().connectIEC(&drive1541_);
         peripherals_.push_back(&drive1541_);
-        peripheralPanelVisible_[&drive1541_] = false;
 
         drive1541_.onWarpToggle = [this](bool enabled) {
             if (!drive1541_.mountedImage().empty()) {
@@ -304,6 +301,5 @@ void Application::rewirePeripherals(const std::string& presetType) {
         };
 
         peripherals_.push_back(&machine_.epyxFastLoad());
-        peripheralPanelVisible_[&machine_.epyxFastLoad()] = false;
     }
 }

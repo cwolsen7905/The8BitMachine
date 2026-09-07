@@ -40,7 +40,7 @@ public:
     std::string statusLine() const           override;
 
     // IHasPanel
-    void    drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // -----------------------------------------------------------------------
     // Bus — needed to read screen RAM during renderFrame()

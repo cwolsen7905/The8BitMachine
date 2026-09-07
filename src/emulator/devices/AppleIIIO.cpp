@@ -58,9 +58,7 @@ void AppleIIIO::applySoftSwitch(uint16_t addr) {
 // Panel
 // ---------------------------------------------------------------------------
 
-void AppleIIIO::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 360.0f, 200.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void AppleIIIO::drawPanelContent() {
 
     if (ImGui::CollapsingHeader("Keyboard", ImGuiTreeNodeFlags_DefaultOpen)) {
         const bool strobe = (keyLatch_ & 0x80) != 0;
@@ -94,8 +92,6 @@ void AppleIIIO::drawPanel(const char* title, bool* open) {
         bool mixed = mixed_;
         if (ImGui::Checkbox("MIXED", &mixed)) applySoftSwitch(mixed ? 0x53 : 0x52);
     }
-
-    ImGui::End();
 }
 
 std::string AppleIIIO::statusLine() const {

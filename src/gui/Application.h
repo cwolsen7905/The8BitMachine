@@ -89,13 +89,11 @@ private:
     // -----------------------------------------------------------------------
     Drive1541                     drive1541_{ 8 };
     std::vector<IPeripheral*>     peripherals_;
-    std::unordered_map<IPeripheral*, bool> peripheralPanelVisible_;
 
     // -----------------------------------------------------------------------
     // Breakpoints
     // -----------------------------------------------------------------------
     std::unordered_set<uint16_t> breakpoints_;
-    bool showBreakpoints_ = false;
     char bpAddInput_[5]   = "";
 
     // -----------------------------------------------------------------------
@@ -113,10 +111,6 @@ private:
     uint16_t watchpointHitAddr_  = 0;
     bool     watchpointHitWrite_ = false;
 
-    // -----------------------------------------------------------------------
-    // Per-device panel visibility  (keyed by IBusDevice*)
-    // -----------------------------------------------------------------------
-    std::unordered_map<const IBusDevice*, bool> devicePanelVisible_;
 
     // -----------------------------------------------------------------------
     // Bundled presets — scanned from presets/ at startup
@@ -132,9 +126,15 @@ private:
 
     // Shell mode: Desk (nostalgia front) or Panels (the dockable tool
     // windows — becomes Command Center in a later phase).
-    enum class UIMode { Desk, Panels };
+    enum class UIMode { Desk, CommandCenter };
     UIMode uiMode_    = UIMode::Desk;
     int    deskScale_ = 0;          // 0 = fit, else integer scale
+
+    // Command Center layout: split ratios and the selected debug tab.
+    float ccSplitX_   = 0.74f;      // left area | Machine pane
+    float ccSplitY_   = 0.64f;      // top row   | bottom row
+    int   ccDebugTab_ = 0;          // 0 disassembly, 1 memory, 2 breaks
+    int   ccChipTab_  = 0;          // selected tab in the Chips pane
 
     // Machines launch screen
     bool                     showMachines_ = false;
@@ -143,7 +143,6 @@ private:
     // -----------------------------------------------------------------------
     // UI visibility toggles
     // -----------------------------------------------------------------------
-    bool showScreen_        = true;
     bool keyboardCaptured_  = false;   // true while SDL key events go to the machine
     bool releaseCaptureRequest_ = false;   // Ctrl+Shift+K: drop Screen focus next frame
     bool fullscreen_        = false;   // F11: only the screen is drawn
@@ -152,14 +151,9 @@ private:
     // Name of the machine shown in the shell ("Commodore 64", "Custom machine").
     std::string activeMachineName_;
     std::string activePresetType_;
-    bool showTerminal_ = true;
-    bool showCpuState_ = true;
-    bool showDisasm_   = true;
-    bool showMemView_   = false;
     bool allowRomEdit_  = false;
     bool memColorsDirty_ = true;
     ImU32 memRegionColors_[0x10000] = {};
-    bool showDesigner_ = false;
 
     // -----------------------------------------------------------------------
     // Keyboard matrix state (shared by C64 and Spectrum inject panels)
@@ -270,6 +264,7 @@ private:
     void drawMachines();                        // launch screen over the dock area
     void drawDesk();                            // Desk mode over the dock area
     void drawDeskMonitor(float maxW, float maxH);
+    float deskEffectiveScale(float availW, float availH, float sw, float sh) const;
     void drawDeskPeripheral(IPeripheral* p);
     bool presetRomsReady(const PresetInfo& p) const;
     void powerOnPreset(int presetIdx);
@@ -279,7 +274,6 @@ private:
     void pushRecentConfig(const std::string& path);
     void drawToolbar();
     void drawStatusBar();
-    void drawDockSpace();
     void drawFullscreenScreen();
     void toggleFullscreen();
     void emulatorRun();
@@ -294,15 +288,24 @@ private:
     void handleDroppedFile(const std::string& path);
     void performWarpLoad();                         // KERNAL ILOAD trap handler
     void rewirePeripherals(const std::string& presetType);
-    void drawScreen();
-    void drawTerminal();
-    void drawCpuState();
-    void drawDisassembler();
-    void drawBreakpoints();
-    void drawWatchpoints();
+    void updateKeyboardCaptureFromImage();
+    void drawScreenContent();
+    void drawLogContent();
+    void drawCpuContent();
+    void drawDisasmContent();
+    void drawBreakpointsContent();
+    void drawWatchpointsContent();
     void rebuildMemRegionColors();
-    void drawMemoryViewer();
-    void drawMachineDesigner();
+    void drawMemoryContent();
+    void drawDesignerContent();
+    void drawC64KeyMatrixContent();
+    void drawSpectrumKeyMatrixContent();
+
+    // Command Center (Application_CommandCenter.cpp)
+    void drawCommandCenter();
+    void drawCCDebugPane();
+    void drawCCChipsPane();
+    void drawCCMachinePane();
     void drawDesignerCpuSection();
     void drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& moveTo);
     void drawDesignerContainedDevices();
@@ -330,8 +333,6 @@ private:
     void        loadUIState(const std::string& path);
     void drawPresetDialog();
     bool buildActivePreset();   // true when the machine was built
-    void injectC64KeyMatrix(const char* title, bool* open);
-    void injectSpectrumKeyMatrix(const char* title, bool* open);
 
     // Shared key-matrix cell renderer used by both keyboard injectors.
     enum class KeyCellEvent { None, Pressed, Released };

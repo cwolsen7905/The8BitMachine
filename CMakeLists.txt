@@ -106,6 +106,7 @@ set(SOURCES
     src/gui/Application_Shell.cpp
     src/gui/Application_Machines.cpp
     src/gui/Application_Desk.cpp
+    src/gui/Application_CommandCenter.cpp
     src/gui/Application_Debugger.cpp
     src/gui/Application_Designer.cpp
     src/gui/Application_Presets.cpp

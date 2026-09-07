@@ -148,9 +148,7 @@ void VIC6566::write(uint16_t off, uint8_t val) {
 // ---------------------------------------------------------------------------
 // statusLine
 // ---------------------------------------------------------------------------
-void VIC6566::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 340.0f, 300.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void VIC6566::drawPanelContent() {
 
     // Colour swatch helper using VIC-II NTSC palette
     auto swatch = [](uint8_t idx) {
@@ -207,8 +205,6 @@ void VIC6566::drawPanel(const char* title, bool* open) {
         ui::ModeBit("MCM", mcm);
         ImGui::NewLine();
     }
-
-    ImGui::End();
 }
 
 std::string VIC6566::statusLine() const {

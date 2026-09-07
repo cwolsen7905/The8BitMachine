@@ -495,9 +495,7 @@ void CIA6526::updateIECInputBits() {
     if (busData) iecInputBits_ |= 0x80;   // PA7: bus DATA HIGH → PA7=1
 }
 
-void CIA6526::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 360.0f, 380.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void CIA6526::drawPanelContent() {
 
     // Helper: coloured bit indicator
     auto bitLabel = [](const char* label, bool set) { ui::FlagBit(label, set, -1.0f); };
@@ -654,6 +652,4 @@ void CIA6526::drawPanel(const char* title, bool* open) {
         ImGui::InputTextMultiline("##ieclogtext", logText.data(), logText.size(), {0, 140},
             ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_AllowTabInput);
     }
-
-    ImGui::End();
 }

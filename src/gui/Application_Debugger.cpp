@@ -10,12 +10,7 @@
 // Breakpoints panel
 // ---------------------------------------------------------------------------
 
-void Application::drawBreakpoints() {
-    ImGui::SetNextWindowSize({ 260.0f, 300.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Breakpoints", &showBreakpoints_)) {
-        ImGui::End();
-        return;
-    }
+void Application::drawBreakpointsContent() {
 
     // Collect and sort so the list is stable
     std::vector<uint16_t> sorted(breakpoints_.begin(), breakpoints_.end());
@@ -40,7 +35,7 @@ void Application::drawBreakpoints() {
         if (ImGui::Selectable(label, false, 0, ImVec2(ImGui::GetContentRegionAvail().x - 28.0f, 0))) {
             disasmViewAddr_ = addr;
             disasmFollowPC_ = false;
-            showDisasm_     = true;
+            ccDebugTab_     = 0;
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("x"))
@@ -60,20 +55,13 @@ void Application::drawBreakpoints() {
         breakpoints_.insert(static_cast<uint16_t>(std::stoul(bpAddInput_, nullptr, 16)));
         bpAddInput_[0] = '\0';
     }
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // Watchpoints panel
 // ---------------------------------------------------------------------------
 
-void Application::drawWatchpoints() {
-    ImGui::SetNextWindowSize({ 300.0f, 280.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Watchpoints", &showWatchpoints_)) {
-        ImGui::End();
-        return;
-    }
+void Application::drawWatchpointsContent() {
 
     if (ImGui::Button("Clear All") && !watchpoints_.empty())
         confirm("Remove all watchpoints?", [this] { watchpoints_.clear(); });
@@ -118,17 +106,13 @@ void Application::drawWatchpoints() {
             watchpoints_.push_back({ addr, true, true });
         wpAddInput_[0] = '\0';
     }
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // Disassembler panel
 // ---------------------------------------------------------------------------
 
-void Application::drawDisassembler() {
-    ImGui::SetNextWindowSize({ 480.0f, 500.0f }, ImGuiCond_FirstUseEver);
-    ImGui::Begin("Disassembler", &showDisasm_);
+void Application::drawDisasmContent() {
 
     ICPU& cpu = machine_.cpu();
 
@@ -170,7 +154,6 @@ void Application::drawDisassembler() {
     ui::PushMono();
     if (!ImGui::BeginTable("##disasm", 3, tflags)) {
         ImGui::PopFont();
-        ImGui::End();
         return;
     }
 
@@ -260,20 +243,17 @@ void Application::drawDisassembler() {
 
     ImGui::EndTable();
     ImGui::PopFont();
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // Memory viewer panel
 // ---------------------------------------------------------------------------
 
-void Application::drawMemoryViewer() {
+void Application::drawMemoryContent() {
     if (memColorsDirty_) rebuildMemRegionColors();
 
     const uint16_t pc = machine_.cpu().getPC();
-
-    ImGui::SetNextWindowSize({ 680.0f, 500.0f }, ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Memory Viewer", &showMemView_)) {
+    {
         ImGui::Checkbox("Follow PC", &memViewFollowPC_);
         ImGui::SameLine(0.0f, 16.0f);
         ImGui::TextDisabled("PC=$%04X", (unsigned)pc);
@@ -310,7 +290,6 @@ void Application::drawMemoryViewer() {
         memEditor_.DrawContents(nullptr, 0x10000);
         ImGui::PopFont();
     }
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------

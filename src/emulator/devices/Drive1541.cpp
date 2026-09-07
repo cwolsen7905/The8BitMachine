@@ -710,9 +710,7 @@ void Drive1541::openChannel(int ch, const std::string& name) {
 // IHasPanel
 // ---------------------------------------------------------------------------
 
-void Drive1541::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 420.f, 320.f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void Drive1541::drawPanelContent() {
 
     ImGui::TextUnformatted(peripheralName_.c_str());
     ImGui::Separator();
@@ -808,6 +806,4 @@ void Drive1541::drawPanel(const char* title, bool* open) {
         ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_AllowTabInput);
 
     if (ImGui::Button("Clear log")) log_.clear();
-
-    ImGui::End();
 }

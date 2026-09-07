@@ -184,8 +184,7 @@ std::string ULA::statusLine() const {
     return ss.str();
 }
 
-void ULA::drawPanel(const char* title, bool* open) {
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void ULA::drawPanelContent() {
 
     static const char* kColorNames[8] = {
         "Black","Blue","Red","Magenta","Green","Cyan","Yellow","White"
@@ -203,6 +202,4 @@ void ULA::drawPanel(const char* title, bool* open) {
     ImGui::Separator();
     ImGui::Text("Frame  %d", frameCount_);
     ImGui::Text("Flash  %s", flashState_ ? "ON" : "off");
-
-    ImGui::End();
 }

@@ -58,7 +58,7 @@ public:
     // -----------------------------------------------------------------------
     // IHasPanel
     // -----------------------------------------------------------------------
-    void drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // Called by Machine::buildC64Preset so disabled-ROM reads fall through to RAM.
     void setRam(Memory* ram) { ram_ = ram; }

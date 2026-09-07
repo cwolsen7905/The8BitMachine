@@ -44,7 +44,7 @@ public:
     std::string statusLine() const override;
 
     // IHasPanel
-    void        drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // -----------------------------------------------------------------------
     // Bus access — VIC needs to read character/bitmap data from RAM.

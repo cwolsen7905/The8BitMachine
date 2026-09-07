@@ -30,14 +30,11 @@ namespace {
 // Machine Designer panel
 // ---------------------------------------------------------------------------
 
-void Application::drawMachineDesigner() {
+void Application::drawDesignerContent() {
     if (designerAddStart_[0] == '\0') {
         std::strncpy(designerAddStart_, kDesignerKnown[0].defStart, 5);
         std::strncpy(designerAddEnd_,   kDesignerKnown[0].defEnd,   5);
     }
-
-    ImGui::SetNextWindowSize({ 560.0f, 440.0f }, ImGuiCond_FirstUseEver);
-    ImGui::Begin("Machine Designer", &showDesigner_);
 
     drawDesignerCpuSection();
 
@@ -54,8 +51,6 @@ void Application::drawMachineDesigner() {
     drawDesignerAddBankedRam();
     drawDesignerAddSwitchableRegion();
     drawDesignerAddBankController();
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
@@ -650,10 +645,8 @@ Application::KeyCellEvent Application::drawKeyCell(
     return KeyCellEvent::None;
 }
 
-void Application::injectC64KeyMatrix(const char* title, bool* open) {
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
-
-    if (ImGui::CollapsingHeader("Keyboard Matrix")) {
+void Application::drawC64KeyMatrixContent() {
+    {
         static const char* kLabel[8][8] = {
           //  row0                row1    row2    row3    row4    row5    row6              row7
             {"DEL",              "3",    "5",    "7",    "9",    "+",    "\xC2\xA3",      "1"   },
@@ -715,13 +708,10 @@ void Application::injectC64KeyMatrix(const char* title, bool* open) {
             }
         }
     }
-    ImGui::End();
 }
 
-void Application::injectSpectrumKeyMatrix(const char* title, bool* open) {
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
-
-    if (ImGui::CollapsingHeader("Keyboard Matrix")) {
+void Application::drawSpectrumKeyMatrixContent() {
+    {
         static const char* kLabel[8][5] = {
             {"CS",  "Z", "X", "C", "V" },  // row 0 (0xFEFE)
             {"A",   "S", "D", "F", "G" },  // row 1 (0xFDFE)
@@ -765,5 +755,4 @@ void Application::injectSpectrumKeyMatrix(const char* title, bool* open) {
             }
         }
     }
-    ImGui::End();
 }
