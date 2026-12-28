@@ -123,7 +123,12 @@ set(SOURCES
     src/emulator/devices/C64IOSpace.cpp
     src/emulator/devices/BankSelectPort.cpp
     src/emulator/devices/SwitchableRegion.cpp
-    src/emulator/devices/C64KeyMapper.cpp
+    src/emulator/devices/MatrixKeyMapper.cpp
+    src/emulator/devices/VIC6560.cpp
+    src/emulator/devices/VIA6522.cpp
+    src/emulator/devices/PIA6520.cpp
+    src/emulator/devices/PETVideo.cpp
+    src/emulator/devices/AppleIIMemory.cpp
     src/emulator/devices/CIA6526.cpp
     src/emulator/devices/D64Image.cpp
     src/emulator/devices/EpyxFastLoad.cpp
@@ -147,8 +152,8 @@ if(APPLE)
         MACOSX_BUNDLE_INFO_PLIST           "${CMAKE_SOURCE_DIR}/Info.plist.in"
         MACOSX_BUNDLE_BUNDLE_NAME          "The 8-Bit Machine"
         MACOSX_BUNDLE_GUI_IDENTIFIER       "com.the8bitmachine.app"
-        MACOSX_BUNDLE_BUNDLE_VERSION       "0.35.0"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "0.35.0"
+        MACOSX_BUNDLE_BUNDLE_VERSION       "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     )
 elseif(WIN32)
     add_executable(${PROJECT_NAME} WIN32 ${SOURCES})
@@ -156,6 +161,7 @@ else()
     add_executable(${PROJECT_NAME} ${SOURCES})
 endif()
 target_include_directories(${PROJECT_NAME} PRIVATE src)
+target_compile_definitions(${PROJECT_NAME} PRIVATE T8BM_VERSION="v${PROJECT_VERSION}")
 target_link_libraries(${PROJECT_NAME} PRIVATE imgui_lib SDL2::SDL2main SDL2::SDL2 SDL2_image::SDL2_image OpenGL::GL nlohmann_json::nlohmann_json nfd)
 
 # Enable a useful warning set on our own sources only (vendored imgui/nfd build
@@ -273,3 +279,21 @@ endif()
 add_custom_target(roms DEPENDS ${ROM_PRGS}
     COMMENT "All ROMs assembled"
 )
+
+# ---------------------------------------------------------------------------
+# Headless tools and tests  (cmake -DT8BM_BUILD_TESTS=ON)
+# ---------------------------------------------------------------------------
+option(T8BM_BUILD_TESTS "Build the headless boot harness and unit tests" OFF)
+if(T8BM_BUILD_TESTS)
+    enable_testing()
+    set(CORE_SOURCES ${SOURCES})
+    list(FILTER CORE_SOURCES INCLUDE REGEX "src/emulator/|src/gui/ui/")
+    add_library(t8bm_core STATIC ${CORE_SOURCES})
+    target_include_directories(t8bm_core PUBLIC src)
+    target_link_libraries(t8bm_core PUBLIC imgui_lib SDL2::SDL2 OpenGL::GL nlohmann_json::nlohmann_json)
+    add_executable(boot_shot tests/boot_shot.cpp)
+    target_link_libraries(boot_shot PRIVATE t8bm_core)
+    add_executable(unit_tests tests/unit_tests.cpp)
+    target_link_libraries(unit_tests PRIVATE t8bm_core)
+    add_test(NAME unit_tests COMMAND unit_tests)
+endif()

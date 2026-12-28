@@ -15,8 +15,9 @@
 // device->read(addr - start) / device->write(addr - start, value).
 //
 // CHAR_OUT ($F000) is a special write-only debug port; writes are forwarded
-// to the onCharOut callback.  It is listed in the device table as a sentinel
-// so the machine designer panel can show it.
+// to the onCharOut callback.  It exists only on machines whose device table
+// holds its sentinel entry (a null device covering $F000).  On every other
+// machine $F000 is ordinary memory.
 //
 // Unmatched reads return $FF (open bus).  Unmatched writes are silently
 // dropped.
@@ -74,6 +75,7 @@ public:
     // CPU-facing read / write
     // -----------------------------------------------------------------------
     uint8_t read (uint16_t addr) const;
+    uint8_t peek (uint16_t addr) const;   // no side effects, no access hook
     void    write(uint16_t addr, uint8_t value);
 
 private:

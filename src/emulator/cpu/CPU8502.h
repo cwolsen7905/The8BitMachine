@@ -11,7 +11,19 @@ class CPU8502 : public CPU6502Base {
 public:
     CPU8502() {
         buildNMOSTable();
+        addIllegalOpcodes();
         nmosBug_ = true;
     }
     const char* cpuName() const override { return "MOS 8502"; }
+};
+
+// The plain NMOS part used by the VIC-20, PET and Apple II+.
+class CPU6502 : public CPU6502Base {
+public:
+    CPU6502() {
+        buildNMOSTable();
+        addIllegalOpcodes();
+        nmosBug_ = true;
+    }
+    const char* cpuName() const override { return "MOS 6502"; }
 };

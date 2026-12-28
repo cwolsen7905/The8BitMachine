@@ -166,6 +166,43 @@ static OpInfo cmosPatch(uint8_t op, OpInfo base) {
     }
 }
 
+// Undocumented NMOS opcodes, and the fixed-length NOPs that fill the same
+// slots on the 65C02. Getting the sizes right keeps the listing in step.
+static OpInfo undocumented(uint8_t op, OpInfo base, bool cmos) {
+    if (base.name[0] != '?') return base;
+    const uint8_t lo = op & 0x0F;
+    if (cmos) {
+        if (lo == 0x07) return { op < 0x80 ? "RMB" : "SMB", AM::ZP0 };
+        if (lo == 0x0F) return { op < 0x80 ? "BBR" : "BBS", AM::ABS };   // zp,rel
+        if (lo == 0x02) return { "NOP", AM::IMM };
+        if (lo == 0x03 || lo == 0x0B) return { "NOP", AM::IMP };
+        return { "NOP", base.mode };
+    }
+    static const char* const kRmw[8] = { "SLO","RLA","SRE","RRA","SAX","LAX","DCP","ISC" };
+    static const AM kModes[8] = { AM::IZX, AM::ZP0, AM::IMM, AM::ABS, AM::IZY, AM::ZPX, AM::ABY, AM::ABX };
+    switch (op) {
+        case 0x0B: case 0x2B: return { "ANC", AM::IMM };
+        case 0x4B: return { "ALR", AM::IMM };
+        case 0x6B: return { "ARR", AM::IMM };
+        case 0x8B: return { "XAA", AM::IMM };
+        case 0xAB: return { "LXA", AM::IMM };
+        case 0xCB: return { "SBX", AM::IMM };
+        case 0xEB: return { "SBC", AM::IMM };
+        case 0x93: return { "SHA", AM::IZY };
+        case 0x9F: return { "SHA", AM::ABY };
+        case 0x9E: return { "SHX", AM::ABY };
+        case 0x9C: return { "SHY", AM::ABX };
+        case 0x9B: return { "TAS", AM::ABY };
+        case 0xBB: return { "LAS", AM::ABY };
+        case 0x97: case 0xB7: return { kRmw[op >> 5], AM::ZPY };
+        case 0xBF: return { "LAX", AM::ABY };
+        default: break;
+    }
+    if ((op & 3) == 3) return { kRmw[op >> 5], kModes[(op >> 2) & 7] };
+    if (lo == 0x02 && base.mode == AM::IMP) return { "JAM", AM::IMP };
+    return { "NOP", base.mode };
+}
+
 // ============================================================================
 // Operand formatter
 // ============================================================================
@@ -216,17 +253,17 @@ std::vector<DisasmLine> Disassembler::disassemble(
         DisasmLine line;
         line.addr = addr;
 
-        const uint8_t opcode = bus.read(addr);
-        const OpInfo  info   = cmos ? cmosPatch(opcode, kOpcodes[opcode])
-                                    : kOpcodes[opcode];
+        const uint8_t opcode = bus.peek(addr);
+        const OpInfo  info   = undocumented(
+            opcode, cmos ? cmosPatch(opcode, kOpcodes[opcode]) : kOpcodes[opcode], cmos);
         const int     size   = 1 + static_cast<int>(kModeBytes[static_cast<int>(info.mode)]);
 
         line.byteCount = size;
         line.bytes[0]  = opcode;
 
         uint8_t lo = 0, hi = 0;
-        if (size >= 2) { lo = bus.read(static_cast<uint16_t>(addr + 1)); line.bytes[1] = lo; }
-        if (size >= 3) { hi = bus.read(static_cast<uint16_t>(addr + 2)); line.bytes[2] = hi; }
+        if (size >= 2) { lo = bus.peek(static_cast<uint16_t>(addr + 1)); line.bytes[1] = lo; }
+        if (size >= 3) { hi = bus.peek(static_cast<uint16_t>(addr + 2)); line.bytes[2] = hi; }
 
         line.mnemonic = info.name;
         line.operand  = fmtOperand(info.mode, lo, hi, addr);
@@ -289,7 +326,7 @@ struct ZReader {
     const Bus* bus;
     uint16_t   base;
     int        n = 0;
-    uint8_t next() { return bus->read(static_cast<uint16_t>(base + n++)); }
+    uint8_t next() { return bus->peek(static_cast<uint16_t>(base + n++)); }
 };
 
 std::string zhex8(uint8_t v)  { char b[8];  std::snprintf(b, sizeof b, "$%02X", v); return b; }
@@ -495,7 +532,7 @@ std::vector<DisasmLine> Disassembler::disassembleZ80(
         if (len > 4) len = 4;
         line.byteCount = len;
         for (int b = 0; b < len; ++b)
-            line.bytes[b] = bus.read(static_cast<uint16_t>(addr + b));
+            line.bytes[b] = bus.peek(static_cast<uint16_t>(addr + b));
 
         // Split "MNEM operand" into the two display columns.
         const size_t sp = text.find(' ');

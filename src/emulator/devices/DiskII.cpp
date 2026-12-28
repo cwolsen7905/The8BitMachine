@@ -183,9 +183,9 @@ void DiskII::encodeTrack(int trackNum, const uint8_t* sectors16) {
         }
 
         // XOR-differential encode: emit GCR62[raw ^ prev]; prev = raw.
-        // Aux bytes written in reverse order, then primary bytes, then checksum.
+        // The boot ROM pairs the first aux nibble on the disk with sector byte 0.
         uint8_t prev = 0;
-        for (int i = 85; i >= 0; i--) {
+        for (int i = 0; i < 86; i++) {
             emit(kGCR62[(aux[i] ^ prev) & 0x3F]);
             prev = aux[i];
         }

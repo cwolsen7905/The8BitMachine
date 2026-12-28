@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+class Memory;
+
 // ---------------------------------------------------------------------------
 // Drive1541 — CBM 1541 disk drive, software IEC state machine.
 //
@@ -59,6 +61,11 @@ public:
     // Returns file data as [lo(loadAddr), hi(loadAddr), data...] for warp load.
     // name is ASCII (already PETSCII-converted); "*" loads the first PRG.
     std::vector<uint8_t> loadFile(const std::string& name);
+
+    // Serve the load the C64 KERNAL is about to do (name, secondary address and
+    // target taken from its zero page) straight into RAM. False if there is
+    // no such file. Used as Machine's warp-load handler.
+    bool warpLoadInto(Memory& ram);
 
     // Warp load toggle — when true and an image is mounted, LOAD is intercepted
     // at the KERNAL level without using the IEC bus.  Toggling fires onWarpToggle.

@@ -63,38 +63,48 @@ void Bus::clock() {
 }
 
 // ---------------------------------------------------------------------------
-// Read
+// Read / write.  A null device is the CHAR_OUT sentinel: a write-only port.
 // ---------------------------------------------------------------------------
 
 uint8_t Bus::read(uint16_t addr) const {
-    if (addr == CHAR_OUT_ADDR) return 0xFF;  // write-only port
-
     for (const auto& e : devices_) {
-        if (e.device && addr >= e.start && addr <= e.end) {
-            uint8_t val = e.device->read(static_cast<uint16_t>(addr - e.start));
-            if (onAccess) onAccess(addr, false);
-            return val;
+        if (addr < e.start || addr > e.end) continue;
+        if (!e.device) {
+            if (addr == CHAR_OUT_ADDR) return 0xFF;
+            continue;
         }
+        const uint8_t val = e.device->read(static_cast<uint16_t>(addr - e.start));
+        if (onAccess) onAccess(addr, false);
+        return val;
     }
     return 0xFF;  // open bus
 }
 
-// ---------------------------------------------------------------------------
-// Write
-// ---------------------------------------------------------------------------
+uint8_t Bus::peek(uint16_t addr) const {
+    for (const auto& e : devices_) {
+        if (addr < e.start || addr > e.end) continue;
+        if (!e.device) {
+            if (addr == CHAR_OUT_ADDR) return 0xFF;
+            continue;
+        }
+        return e.device->peek(static_cast<uint16_t>(addr - e.start));
+    }
+    return 0xFF;
+}
 
 void Bus::write(uint16_t addr, uint8_t value) {
-    if (addr == CHAR_OUT_ADDR) {
-        if (onCharOut) onCharOut(value);
-        return;
-    }
-
     for (auto& e : devices_) {
-        if (e.device && addr >= e.start && addr <= e.end) {
-            e.device->write(static_cast<uint16_t>(addr - e.start), value);
-            if (onAccess) onAccess(addr, true);
-            return;
+        if (addr < e.start || addr > e.end) continue;
+        if (!e.device) {
+            if (addr == CHAR_OUT_ADDR) {
+                if (onCharOut) onCharOut(value);
+                return;
+            }
+            continue;
         }
+        e.device->write(static_cast<uint16_t>(addr - e.start), value);
+        if (onAccess) onAccess(addr, true);
+        return;
     }
     // Unmatched write — silently dropped (open bus)
 }

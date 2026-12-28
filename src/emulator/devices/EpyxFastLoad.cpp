@@ -37,6 +37,11 @@ uint8_t EpyxFastLoad::read(uint16_t offset) const {
     return ram_ ? ram_->read(static_cast<uint16_t>(0x8000 + offset)) : 0xFF;
 }
 
+uint8_t EpyxFastLoad::peek(uint16_t offset) const {
+    if (romEnabled_ && !rom_.empty()) return rom_[offset & 0x1FFF];
+    return ram_ ? ram_->read(static_cast<uint16_t>(0x8000 + offset)) : 0xFF;
+}
+
 // ---------------------------------------------------------------------------
 // IO1 / IO2 (called by C64IOSpace)
 // ---------------------------------------------------------------------------

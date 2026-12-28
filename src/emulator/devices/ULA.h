@@ -4,7 +4,6 @@
 #include "emulator/core/IHasPanel.h"
 #include <array>
 #include <cstdint>
-#include <functional>
 #include <string>
 
 class Bus;
@@ -19,7 +18,7 @@ class Bus;
 //   * Keyboard — 8 half-rows × 5 bits; setKey(row, bit, pressed)
 //   * Display rendering — 256×192 bitmap with 8×8 attribute cells,
 //       drawn into a 352×272 RGBA framebuffer (48px border each side)
-//   * Frame timing — fires onIRQ once every kCyclesPerFrame T-states,
+//   * Frame timing — asserts the interrupt every kCyclesPerFrame T-states,
 //       then renders the next frame; cycle count wraps continuously so it
 //       spans display frames naturally
 //
@@ -80,10 +79,15 @@ public:
     // -----------------------------------------------------------------------
     const uint8_t* framebuffer() const { return fb_.data(); }
 
-    // -----------------------------------------------------------------------
-    // IRQ callback — fired once per frame (50 Hz in authentic timing)
-    // -----------------------------------------------------------------------
-    std::function<void()> onIRQ;
+    // Interrupt output: low for the first 32 T-states of each frame. A program
+    // that has interrupts off for that long misses that frame's interrupt.
+    bool irqAsserted() const { return clockCnt_ < 32; }
+
+    // Speaker level (port $FE bit 4).
+    float audio() const { return beeper_ ? 0.35f : -0.35f; }
+
+    // Kempston joystick on port $1F, active high: right, left, down, up, fire.
+    void setKempston(uint8_t bits) { kempston_ = bits; }
 
     // -----------------------------------------------------------------------
     // Accessors for the UI panel
@@ -97,6 +101,8 @@ private:
     std::array<uint8_t, WIDTH * HEIGHT * 4> fb_{};
 
     uint8_t border_     = 7;       // white
+    bool    beeper_     = false;
+    uint8_t kempston_   = 0;
     uint8_t keyMatrix_[8]{};       // 8 half-rows; bits 4-0 active-low (0=pressed)
 
     int  clockCnt_  = 0;

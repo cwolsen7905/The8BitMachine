@@ -1,14 +1,16 @@
 #include "emulator/core/Machine.h"
-#include "emulator/devices/C64KeyMapper.h"
+#include "emulator/devices/MatrixKeyMapper.h"
 #include <SDL.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <fstream>
+#include <unordered_set>
 #include <sstream>
 #include <iomanip>
 
 // ---------------------------------------------------------------------------
 // LambdaKeyMapper — wraps ad-hoc key handler lambdas behind IKeyMapper so
-// ULA and Apple II handlers don't need their own concrete mapper classes.
+// the Apple II handler doesn't need its own concrete mapper class.
 // ---------------------------------------------------------------------------
 namespace {
 class LambdaKeyMapper : public IKeyMapper {
@@ -23,7 +25,10 @@ private:
 };
 } // namespace
 
-Machine::Machine() : c64IOSpace_(&vic_, &sid_, &cia1_, &cia2_) {
+Machine::Machine()
+    : appleIIMemory_(ram_, appleIIIO_.switches())
+    , c64IOSpace_(&vic_, &sid_, &cia1_, &cia2_)
+{
     // Fixed chips are always clocked directly in Machine::clock(); the bus
     // must not also clock them or they'd run at double speed in default mode.
     bus_.setNoAutoClk(&vic_);
@@ -32,208 +37,416 @@ Machine::Machine() : c64IOSpace_(&vic_, &sid_, &cia1_, &cia2_) {
     bus_.setNoAutoClk(&cia2_);
     bus_.setNoAutoClk(&ula_);
     bus_.setNoAutoClk(&appleIIVideo_);
+    bus_.setNoAutoClk(&appleIIIO_);
+    bus_.setNoAutoClk(&vic6560_);
+    bus_.setNoAutoClk(&via1_);
+    bus_.setNoAutoClk(&via2_);
 
     buildDefaultMap();
     cpu6510_.connectBus(&bus_);
+    cpu6502_.connectBus(&bus_);
     cpu8502_.connectBus(&bus_);
     cpu65c02_.connectBus(&bus_);
     cpuZ80_.connectBus(&bus_);
     vic_.connectBus(&bus_);
     ula_.connectBus(&bus_);
-    appleIIVideo_.connectBus(&bus_);
-
-    // Default screen shows VIC framebuffer
-    activeScreen_ = { VIC6566::WIDTH, VIC6566::HEIGHT, vic_.framebuffer() };
+    appleIIVideo_.connect(&appleIIIO_, &appleIIMemory_);
+    appleIIMemory_.diskPresent = [this] { return !diskII_.mountedImage().empty(); };
+    cia2_.onPortA = [this](uint8_t pins) { vic_.setBank(~pins & 3); };
 }
 
-MachineConfigResult Machine::buildC64Preset(const std::string& kernalPath,
-                                              const std::string& basicPath,
-                                              const std::string& charPath,
-                                              bool               keyMatrixTranspose) {
+// ---------------------------------------------------------------------------
+// Presets
+// ---------------------------------------------------------------------------
+
+namespace {
+struct RomSpec { const char* key; const char* label; std::vector<size_t> sizes; };
+struct PresetSpec { const char* type; const char* name; double hz; std::vector<RomSpec> roms; };
+
+const std::vector<PresetSpec>& presetSpecs() {
+    static const std::vector<PresetSpec> specs = {
+        { "c64", "Commodore 64", 1'022'727.0, {
+            { "kernal", "KERNAL ROM", { 0x2000 } }, { "basic", "BASIC ROM", { 0x2000 } },
+            { "char", "character ROM", { 0x1000 } } } },
+        { "vic20", "Commodore VIC-20", 1'022'727.0, {
+            { "kernal", "KERNAL ROM", { 0x2000 } }, { "basic", "BASIC ROM", { 0x2000 } },
+            { "char", "character ROM", { 0x1000 } } } },
+        { "pet", "Commodore PET", 1'000'000.0, {
+            { "kernal", "KERNAL ROM", { 0x1000 } }, { "basic", "BASIC ROM", { 0x2000, 0x3000 } },
+            { "edit", "editor ROM", { 0x0800 } }, { "char", "character ROM", { 0x0800, 0x1000 } } } },
+        { "spectrum48", "ZX Spectrum 48K", 3'500'000.0, { { "rom", "Spectrum ROM", { 0x4000 } } } },
+        { "apple2e",    "Apple IIe",  1'020'484.0, { { "rom", "Apple IIe ROM", {} } } },
+        { "apple2plus", "Apple II+",  1'020'484.0, { { "rom", "Apple II+ ROM", {} } } },
+    };
+    return specs;
+}
+
+std::string sizeText(size_t n) { return n % 1024 ? std::to_string(n) + " bytes" : std::to_string(n / 1024) + " KB"; }
+} // namespace
+
+MachineConfigResult Machine::buildPreset(const std::string& type, const RomPaths& paths,
+                                         bool transpose) {
+    const PresetSpec* spec = nullptr;
+    for (const auto& s : presetSpecs()) if (type == s.type) spec = &s;
+    if (!spec) return { false, "[Config] Error: unknown preset '" + type + "'" };
+
+    // Read and check everything first; the running machine is untouched if
+    // any of it fails.
+    std::vector<std::unique_ptr<ROM>> loaded;
+    LoadedRoms roms;
+    for (const auto& r : spec->roms) {
+        const auto it = paths.find(r.key);
+        const std::string path = it == paths.end() ? "" : it->second;
+        auto rom = std::make_unique<ROM>(r.label);
+        if (path.empty() || !rom->loadFromFile(path))
+            return { false, "Cannot load the " + std::string(r.label) + ": "
+                            + (path.empty() ? "no file chosen" : path) };
+        const size_t n = rom->dataSize();
+        if (!r.sizes.empty() && std::find(r.sizes.begin(), r.sizes.end(), n) == r.sizes.end()) {
+            std::string want;
+            for (size_t s : r.sizes) want += (want.empty() ? "" : " or ") + sizeText(s);
+            return { false, "The " + std::string(r.label) + " should be " + want + ", but "
+                            + path + " is " + sizeText(n) + "." };
+        }
+        roms[r.key] = rom.get();
+        loaded.push_back(std::move(rom));
+    }
+    const bool apple = type == "apple2e" || type == "apple2plus";
+    if (apple) {
+        const std::string err = appleIIMemory_.loadRom(roms["rom"]->data(), type == "apple2e");
+        if (!err.empty()) return { false, err };
+    }
+
     clearForPreset();
+    for (auto& r : loaded) dynamicDevices_.push_back(std::move(r));
+    clockHz_ = spec->hz;
+    audio_.setClock(clockHz_);
 
-    // --- Load ROMs into dynamicDevices_ WITHOUT adding to bus.
-    // They must only be reachable through SwitchableRegions, which are
-    // registered first.  If the ROMs were direct bus entries they would shadow
-    // the SwitchableRegions (bus is first-match) and C64IOSpace would be
-    // unreachable, breaking all VIC/SID/CIA register access.
-    ROM* kernal = loadROM("KERNAL $E000-$FFFF", kernalPath);
-    if (!kernal)
-        return { false, "Cannot load kernal ROM: " + kernalPath };
+    if      (type == "c64")        buildC64(roms, transpose);
+    else if (type == "vic20")      buildVic20(roms);
+    else if (type == "pet")        buildPet(roms);
+    else if (type == "spectrum48") buildSpectrum(roms);
+    else {
+        const bool iie = type == "apple2e";
+        bus_.addDevice(0xC0E0, 0xC0EF, &diskII_,        "Disk II $C0E0-$C0EF");
+        bus_.addDevice(0xC000, 0xC0FF, &appleIIIO_,     "I/O $C000-$C0FF");
+        bus_.addDevice(0x0000, 0xFFFF, &appleIIMemory_, "RAM and ROM $0000-$FFFF");
+        appleIIIO_.setModelIIe(iie);
+        activeFixedDevices_ = { &appleIIVideo_, &appleIIIO_ };
+        activeCpu_    = iie ? static_cast<ICPU*>(&cpu65c02_) : &cpu6502_;
+        activeScreen_ = { AppleIIVideo::WIDTH, AppleIIVideo::HEIGHT,
+                          appleIIVideo_.framebuffer(), AppleIIVideo::PIXEL_ASPECT };
+        speaker_ = [this] { return appleIIIO_.audio(); };
+        installAppleIIKeyHandler();
+    }
 
-    ROM* basic = loadROM("BASIC $A000-$BFFF", basicPath);
-    if (!basic)
-        return { false, "Cannot load BASIC ROM: " + basicPath };
+    hasPreset_ = true;
+    preset_    = { type, paths, transpose };
+    reset();
+    return { true, std::string(spec->name) + " ready." };
+}
 
-    ROM* charRom = loadROM("CHAR $D000-$DFFF", charPath);
-    if (!charRom)
-        return { false, "Cannot load char ROM: " + charPath };
+IBusDevice* Machine::ramWindow(uint16_t base) {
+    dynamicDevices_.push_back(std::make_unique<RamWindow>(ram_, base));
+    return dynamicDevices_.back().get();
+}
 
-    // Warp load trap at KERNAL ILOAD entry ($F533, offset $1533 within $E000 ROM).
-    // Registered BEFORE the $E000-$FFFF SwitchableRegion so it wins on first-match.
-    // When inactive the real ROM byte is returned, making this transparent.
-    warpLoadTrap_.setFallback(kernal->read(0x1533));
-    bus_.addDevice(0xF533, 0xF533, &warpLoadTrap_, "Warp Load Trap $F533");
+void Machine::mapRam(uint16_t start, uint16_t end, const std::string& label) {
+    bus_.addDevice(start, end, start == 0 ? static_cast<IBusDevice*>(&ram_) : ramWindow(start), label);
+}
 
-    // --- Three switchable regions — registered on bus BEFORE catch-all RAM ---
-    // $A000–$BFFF: option 0=RAM, 1=BASIC ROM
-    SwitchableRegion* regionA = mountSwitchableRegion(
-        0xA000, 0xBFFF, "BASIC/RAM $A000-$BFFF");
-    regionA->addOption(&ram_,  "RAM");
-    regionA->addOption(basic,  "BASIC ROM");
+void Machine::installC64Keyboard(bool transpose) {
+    auto mapper = std::make_unique<MatrixKeyMapper>(MatrixKeyMapper::c64(),
+        [this, transpose](int pa, int pb, bool down) {
+            if (transpose) cia1_.setKey(pb, pa, down);
+            else           cia1_.setKey(pa, pb, down);
+        },
+        [this] { cia1_.clearAllKeys(); });
+    mapper->onRestore = [this] { activeCpu_->nmi(); };
+    keyMapper_ = std::move(mapper);
+}
 
-    // $D000–$DFFF: option 0=RAM, 1=CHAR ROM, 2=I/O (uses fixed c64IOSpace_)
-    SwitchableRegion* regionD = mountSwitchableRegion(
-        0xD000, 0xDFFF, "IO/CHAR/RAM $D000-$DFFF");
-    regionD->addOption(&ram_,        "RAM");
+void Machine::buildC64(const LoadedRoms& roms, bool transpose) {
+    ROM* kernal  = roms.at("kernal");
+    ROM* basic   = roms.at("basic");
+    ROM* charRom = roms.at("char");
+
+    // Banked regions go on the bus before the catch-all RAM. Stores always
+    // reach the RAM under a ROM, whatever is showing for reads.
+    IBusDevice* ramA = ramWindow(0xA000);
+    IBusDevice* ramD = ramWindow(0xD000);
+    IBusDevice* ramE = ramWindow(0xE000);
+
+    SwitchableRegion* regionA = mountSwitchableRegion(0xA000, 0xBFFF, "BASIC/RAM $A000-$BFFF");
+    regionA->addOption(ramA,  "RAM");
+    regionA->addOption(basic, "BASIC ROM");
+    regionA->setWriteThrough(1, ramA);
+
+    SwitchableRegion* regionD = mountSwitchableRegion(0xD000, 0xDFFF, "IO/CHAR/RAM $D000-$DFFF");
+    regionD->addOption(ramD,         "RAM");
     regionD->addOption(charRom,      "CHAR ROM");
     regionD->addOption(&c64IOSpace_, "I/O (VIC+SID+CIA)");
+    regionD->setWriteThrough(1, ramD);
 
-    // $E000–$FFFF: option 0=RAM, 1=KERNAL ROM
-    SwitchableRegion* regionE = mountSwitchableRegion(
-        0xE000, 0xFFFF, "KERNAL/RAM $E000-$FFFF");
-    regionE->addOption(&ram_,   "RAM");
-    regionE->addOption(kernal,  "KERNAL ROM");
+    SwitchableRegion* regionE = mountSwitchableRegion(0xE000, 0xFFFF, "KERNAL/RAM $E000-$FFFF");
+    regionE->addOption(ramE,   "RAM");
+    regionE->addOption(kernal, "KERNAL ROM");
+    regionE->setWriteThrough(1, ramE);
 
-    // $8000–$9FFF cartridge ROML slot — always present; falls through to RAM when disabled
+    // Cartridge slot: shows RAM while empty.
     epyxFastLoad_.setRam(&ram_);
     bus_.addDevice(0x8000, 0x9FFF, &epyxFastLoad_, "Cartridge ROML $8000-$9FFF");
     c64IOSpace_.setCartridge(&epyxFastLoad_);
+    mapRam(0x0000, 0xFFFF, "RAM $0000-$FFFF");
 
-    // $0000–$FFFF catch-all RAM
-    bus_.addDevice(0x0000, 0xFFFF, &ram_, "RAM $0000-$FFFF");
-
-    // --- 6510 I/O port → bank controller ---
-    // C64 banking truth table (bits 2,1,0 = CHAREN, HIRAM, LORAM of effective data):
-    //   $A000: BASIC when HIRAM && LORAM, else RAM
-    //   $D000: I/O   when (HIRAM||LORAM) && CHAREN
-    //          CHAR  when (HIRAM||LORAM) && !CHAREN
-    //          RAM   when !HIRAM && !LORAM
-    //   $E000: KERNAL when HIRAM, else RAM
+    // 6510 port bits 0-2 (LORAM, HIRAM, CHAREN) choose what is visible.
     cpu6510_.onIOWrite = [regionA, regionD, regionE](uint8_t data, uint8_t dir) {
-        // Output pins use data; input pins float high (pull-ups)
         const uint8_t eff    = (data & dir) | (~dir & 0xFF);
         const bool    loram  = (eff & 0x01) != 0;
         const bool    hiram  = (eff & 0x02) != 0;
         const bool    charen = (eff & 0x04) != 0;
-
         regionA->select((hiram && loram) ? 1 : 0);
         regionE->select(hiram ? 1 : 0);
-        if (hiram || loram)
-            regionD->select(charen ? 2 : 1);
-        else
-            regionD->select(0);
+        regionD->select(!(hiram || loram) ? 0 : charen ? 2 : 1);
     };
 
-    // --- Switch to 6510 and apply initial bank state ---
     activeCpu_ = &cpu6510_;
-    cpu6510_.connectBus(&bus_);
-    cpu6510_.reset();   // fires onIOWrite with power-on state ($37/$2F → BASIC+IO+KERNAL)
-
     activeFixedDevices_ = { &vic_, &sid_, &cia1_, &cia2_ };
-    keyMapper_ = keyMatrixTranspose
-        ? std::make_unique<MEGA65KeyMapper>(cia1_)
-        : std::make_unique<C64StandardKeyMapper>(cia1_);
-
-    // Record preset so saveConfig can serialise it instead of the device list.
-    hasPreset_    = true;
-    preset_       = { "c64", kernalPath, basicPath, charPath, keyMatrixTranspose };
+    vic_.connectMemory(&ram_, charRom);
+    vicActive_ = true;
+    irqLine_ = [this] { return vic_.irqAsserted() || cia1_.irqAsserted(); };
+    nmiLine_ = [this] { return cia2_.irqAsserted(); };
+    installC64Keyboard(transpose);
     activeScreen_ = { VIC6566::WIDTH, VIC6566::HEIGHT, vic_.framebuffer() };
 
-    return { true, "[C64] Machine ready — press F8 to reset, F5 to run" };
+    // The warp-load addresses below are only right for the stock KERNAL.
+    warpKernal_ = kernal->read(0x14BF) == 0xA6 && kernal->read(0x14C0) == 0xB9
+               && kernal->read(0x15A9) == 0x18 && kernal->read(0x15AA) == 0xA6
+               && kernal->read(0x1704) == 0xA9 && kernal->read(0x1705) == 0x04;
 }
 
-// ---------------------------------------------------------------------------
-// Keyboard handler installers
-// ---------------------------------------------------------------------------
+void Machine::buildVic20(const LoadedRoms& roms) {
+    mapRam(0x0000, 0x03FF, "RAM $0000-$03FF");
+    mapRam(0x1000, 0x1FFF, "RAM $1000-$1FFF");
+    bus_.addDevice(0x8000, 0x8FFF, roms.at("char"),   "Character ROM $8000-$8FFF");
+    bus_.addDevice(0x9000, 0x900F, &vic6560_,         "VIC 6560 $9000-$900F");
+    bus_.addDevice(0x9110, 0x911F, &via1_,            "VIA 1 $9110-$911F");
+    bus_.addDevice(0x9120, 0x912F, &via2_,            "VIA 2 $9120-$912F");
+    mapRam(0x9400, 0x97FF, "Colour RAM $9400-$97FF");
+    mapRam(0xA000, 0xBFFF, "Cartridge RAM $A000-$BFFF");
+    bus_.addDevice(0xC000, 0xDFFF, roms.at("basic"),  "BASIC ROM $C000-$DFFF");
+    bus_.addDevice(0xE000, 0xFFFF, roms.at("kernal"), "KERNAL ROM $E000-$FFFF");
 
-void Machine::installULAKeyHandler() {
-    keyMapper_ = std::make_unique<LambdaKeyMapper>(
-        [this](int sym, bool pressed) {
-        int row = -1, bit = -1;
-        switch (sym) {
-            // Row 0 (0xFEFE): CS  Z  X  C  V
-            case SDLK_LSHIFT: case SDLK_RSHIFT: row=0; bit=0; break;
-            case SDLK_z:      row=0; bit=1; break;
-            case SDLK_x:      row=0; bit=2; break;
-            case SDLK_c:      row=0; bit=3; break;
-            case SDLK_v:      row=0; bit=4; break;
-            // Row 1 (0xFDFE): A  S  D  F  G
-            case SDLK_a:      row=1; bit=0; break;
-            case SDLK_s:      row=1; bit=1; break;
-            case SDLK_d:      row=1; bit=2; break;
-            case SDLK_f:      row=1; bit=3; break;
-            case SDLK_g:      row=1; bit=4; break;
-            // Row 2 (0xFBFE): Q  W  E  R  T
-            case SDLK_q:      row=2; bit=0; break;
-            case SDLK_w:      row=2; bit=1; break;
-            case SDLK_e:      row=2; bit=2; break;
-            case SDLK_r:      row=2; bit=3; break;
-            case SDLK_t:      row=2; bit=4; break;
-            // Row 3 (0xF7FE): 1  2  3  4  5
-            case SDLK_1:      row=3; bit=0; break;
-            case SDLK_2:      row=3; bit=1; break;
-            case SDLK_3:      row=3; bit=2; break;
-            case SDLK_4:      row=3; bit=3; break;
-            case SDLK_5:      row=3; bit=4; break;
-            // Row 4 (0xEFFE): 0  9  8  7  6
-            case SDLK_0:      row=4; bit=0; break;
-            case SDLK_9:      row=4; bit=1; break;
-            case SDLK_8:      row=4; bit=2; break;
-            case SDLK_7:      row=4; bit=3; break;
-            case SDLK_6:      row=4; bit=4; break;
-            // Row 5 (0xDFFE): P  O  I  U  Y
-            case SDLK_p:      row=5; bit=0; break;
-            case SDLK_o:      row=5; bit=1; break;
-            case SDLK_i:      row=5; bit=2; break;
-            case SDLK_u:      row=5; bit=3; break;
-            case SDLK_y:      row=5; bit=4; break;
-            // Row 6 (0xBFFE): EN  L  K  J  H
-            case SDLK_RETURN: row=6; bit=0; break;
-            case SDLK_l:      row=6; bit=1; break;
-            case SDLK_k:      row=6; bit=2; break;
-            case SDLK_j:      row=6; bit=3; break;
-            case SDLK_h:      row=6; bit=4; break;
-            // Row 7 (0x7FFE): SP  SS  M  N  B
-            case SDLK_SPACE:                     row=7; bit=0; break;
-            case SDLK_LALT: case SDLK_RALT:     row=7; bit=1; break;
-            case SDLK_m:                         row=7; bit=2; break;
-            case SDLK_n:                         row=7; bit=3; break;
-            case SDLK_b:                         row=7; bit=4; break;
-            // Arrow keys → Caps Shift + cursor key (5/6/7/8)
-            case SDLK_LEFT:      ula_.setKey(0,0,pressed); row=3; bit=4; break; // CS+5
-            case SDLK_DOWN:      ula_.setKey(0,0,pressed); row=4; bit=4; break; // CS+6
-            case SDLK_UP:        ula_.setKey(0,0,pressed); row=4; bit=3; break; // CS+7
-            case SDLK_RIGHT:     ula_.setKey(0,0,pressed); row=4; bit=2; break; // CS+8
-            case SDLK_BACKSPACE: ula_.setKey(0,0,pressed); row=4; bit=0; break; // CS+0
-            default: break;
-        }
-        if (row >= 0) ula_.setKey(row, bit, pressed);
+    // VIA 2 scans the keyboard: port B drives columns, port A reads rows.
+    // Joystick right shares a column line; the rest are on VIA 1 port A.
+    via2_.readA = [this] {
+        const uint8_t cols = via2_.portBPins();
+        uint8_t v = 0xFF;
+        for (int row = 0; row < 8; ++row)
+            if (uint8_t(~matrix_[row]) & uint8_t(~cols)) v &= uint8_t(~(1 << row));
+        return v;
+    };
+    via2_.readB = [this] { return uint8_t((joy_[1] & 0x08) ? 0x7F : 0xFF); };
+    via1_.readA = [this] {
+        uint8_t v = 0xFF;
+        if (joy_[1] & 0x01) v &= uint8_t(~0x04);
+        if (joy_[1] & 0x02) v &= uint8_t(~0x08);
+        if (joy_[1] & 0x04) v &= uint8_t(~0x10);
+        if (joy_[1] & 0x10) v &= uint8_t(~0x20);
+        return v;
+    };
+    irqLine_ = [this] { return via2_.irqAsserted(); };
+    nmiLine_ = [this] { return via1_.irqAsserted(); };
+    speaker_ = [this] { return vic6560_.audio(); };
+
+    auto mapper = std::make_unique<MatrixKeyMapper>(MatrixKeyMapper::vic20(),
+        [this](int row, int col, bool down) {
+            if (down) matrix_[row] &= uint8_t(~(1 << col)); else matrix_[row] |= uint8_t(1 << col);
         },
-        [this]() { ula_.clearAllKeys(); }
-    );
+        [this] { std::fill(std::begin(matrix_), std::end(matrix_), 0xFF); });
+    mapper->onRestore = [this] { via1_.setCA1(false); via1_.setCA1(true); };
+    keyMapper_ = std::move(mapper);
+
+    vic6560_.connectMemory(&ram_, roms.at("char"));
+    activeCpu_ = &cpu6502_;
+    activeFixedDevices_ = { &vic6560_, &via1_, &via2_ };
+    activeScreen_ = { VIC6560::WIDTH, VIC6560::HEIGHT, vic6560_.framebuffer(), VIC6560::PIXEL_ASPECT };
+}
+
+void Machine::buildPet(const LoadedRoms& roms) {
+    const ROM* basic = roms.at("basic");
+    const uint16_t basicStart = basic->dataSize() == 0x3000 ? 0xB000 : 0xC000;
+    mapRam(0x0000, 0x7FFF, "RAM $0000-$7FFF");
+    mapRam(0x8000, 0x83FF, "Screen RAM $8000-$83FF");
+    bus_.addDevice(basicStart, 0xDFFF, roms.at("basic"), "BASIC ROM");
+    bus_.addDevice(0xE000, 0xE7FF, roms.at("edit"),   "Editor ROM $E000-$E7FF");
+    bus_.addDevice(0xE810, 0xE813, &pia1_,            "PIA 1 $E810-$E813");
+    bus_.addDevice(0xE820, 0xE823, &pia2_,            "PIA 2 $E820-$E823");
+    bus_.addDevice(0xE840, 0xE84F, &via1_,            "VIA $E840-$E84F");
+    bus_.addDevice(0xF000, 0xFFFF, roms.at("kernal"), "KERNAL ROM $F000-$FFFF");
+
+    // PIA 1 scans the keyboard: port A picks one of ten rows, port B reads it.
+    pia1_.readB = [this] {
+        const int row = pia1_.pins(0) & 0x0F;
+        return row < 10 ? matrix_[row] : uint8_t(0xFF);
+    };
+    // Vertical retrace is the 60 Hz interrupt, and VIA port B bit 5.
+    petVideo_.onRetrace = [this](bool level) { pia1_.setC1(1, level); };
+    via1_.readB    = [this] { return uint8_t(petVideo_.inRetrace() ? 0xDF : 0xFF); };
+    via1_.onOutput = [this] { petVideo_.setLowerCase(via1_.ca2()); };
+    irqLine_ = [this] { return pia1_.irqAsserted() || pia2_.irqAsserted() || via1_.irqAsserted(); };
+    speaker_ = [this] { return via1_.srFreeRun() ? (via1_.cb2() ? 0.3f : -0.3f) : 0.0f; };
+
+    keyMapper_ = std::make_unique<MatrixKeyMapper>(MatrixKeyMapper::pet(),
+        [this](int row, int col, bool down) {
+            if (down) matrix_[row] &= uint8_t(~(1 << col)); else matrix_[row] |= uint8_t(1 << col);
+        },
+        [this] { std::fill(std::begin(matrix_), std::end(matrix_), 0xFF); });
+
+    petVideo_.connectMemory(&ram_, roms.at("char"));
+    activeCpu_ = &cpu6502_;
+    activeFixedDevices_ = { &petVideo_, &via1_ };
+    activeScreen_ = { PETVideo::WIDTH, PETVideo::HEIGHT, petVideo_.framebuffer() };
+}
+
+void Machine::buildSpectrum(const LoadedRoms& roms) {
+    bus_.addDevice(0x0000, 0x3FFF, roms.at("rom"), "Spectrum ROM $0000-$3FFF");
+    mapRam(0x4000, 0xFFFF, "RAM $4000-$FFFF");
+    cpuZ80_.setPortHandlers(
+        [this](uint16_t port) -> uint8_t { return ula_.portRead(port); },
+        [this](uint16_t port, uint8_t val) { ula_.portWrite(port, val); });
+    irqLine_ = [this] { return ula_.irqAsserted(); };
+    speaker_ = [this] { return ula_.audio(); };
+    keyMapper_ = std::make_unique<MatrixKeyMapper>(MatrixKeyMapper::spectrum(),
+        [this](int row, int bit, bool down) { ula_.setKey(row, bit, down); },
+        [this] { ula_.clearAllKeys(); });
+    activeCpu_ = &cpuZ80_;
+    activeFixedDevices_ = { &ula_ };
+    activeScreen_ = { ULA::WIDTH, ULA::HEIGHT, ula_.framebuffer() };
 }
 
 // ---------------------------------------------------------------------------
-// Apple IIe key handler — converts SDL keycodes to Apple II ASCII
+// Joysticks
+// ---------------------------------------------------------------------------
+
+int Machine::joystickPorts() const {
+    if (preset_.name == "c64") return 2;
+    if (preset_.name == "pet") return 0;
+    return 1;
+}
+
+void Machine::setJoystick(int port, uint8_t bits) {
+    if (port < 1 || port > 2) return;
+    joy_[port] = bits;
+    const std::string& p = preset_.name;
+    if (p.empty() || p == "c64") {
+        if (port == 1) cia1_.setJoystickB(uint8_t(~bits));
+        else           cia1_.setJoystickA(uint8_t(~bits));
+    } else if (p == "spectrum48" && port == 1) {
+        ula_.setKempston(uint8_t(((bits & 0x08) >> 3) | ((bits & 0x04) >> 1)
+                               | ((bits & 0x02) << 1) | ((bits & 0x01) << 3) | (bits & 0x10)));
+    } else if ((p == "apple2e" || p == "apple2plus") && port == 1) {
+        appleIIIO_.setPaddle(0, (bits & 0x04) ? 0 : (bits & 0x08) ? 255 : 127);
+        appleIIIO_.setPaddle(1, (bits & 0x01) ? 0 : (bits & 0x02) ? 255 : 127);
+        appleIIIO_.setButton(0, bits & 0x10);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Program injection
+// ---------------------------------------------------------------------------
+
+MachineConfigResult Machine::injectPrg(const std::vector<uint8_t>& prg) {
+    // Where each machine keeps its BASIC pointers and keyboard queue.
+    struct Layout { const char* type; uint16_t txttab, vartab, queueLen, queue; };
+    static constexpr Layout kLayouts[] = {
+        { "c64",   0x2B, 0x2D, 0xC6, 0x0277 },
+        { "vic20", 0x2B, 0x2D, 0xC6, 0x0277 },
+        { "pet",   0x28, 0x2A, 0x9E, 0x026F },
+    };
+    const Layout* l = nullptr;
+    for (const auto& k : kLayouts) if (preset_.name == k.type) l = &k;
+    if (!l) return { false, "Only the Commodore machines take .prg programs." };
+    if (prg.size() < 3) return { false, "This .prg file is empty." };
+
+    const uint16_t fileAddr = uint16_t(prg[0] | prg[1] << 8);
+    const uint16_t basicStart = uint16_t(ram_.read(l->txttab) | ram_.read(uint16_t(l->txttab + 1)) << 8);
+    if (basicStart < 0x0400)
+        return { false, "BASIC is not running yet. Start the machine, wait for READY, then try again." };
+
+    // A BASIC program saved on a machine with a different memory size is
+    // moved to where this one keeps its programs, as LOAD does.
+    const bool isBasic = fileAddr == 0x0801 || fileAddr == 0x1001 || fileAddr == 0x0401 || fileAddr == 0x1201;
+    const uint16_t addr = isBasic ? basicStart : fileAddr;
+    const size_t   n    = prg.size() - 2;
+    if (addr + n > 0x10000) return { false, "This program runs past the end of memory." };
+    for (size_t i = 0; i < n; ++i) {
+        const uint16_t a = uint16_t(addr + i);
+        bus_.write(a, prg[i + 2]);
+        const bool io = preset_.name == "c64" && a >= 0xD000 && a < 0xE000;
+        if (!io && preset_.name != "c64" && bus_.peek(a) != prg[i + 2])
+            return { false, "This program needs more memory than the machine has." };
+    }
+    if (!isBasic) {
+        if (preset_.name == "vic20" && fileAddr == 0xA000) {
+            activeCpu_->reset();                        // a cartridge starts itself
+            return { true, "Cartridge started." };
+        }
+        return { true, "Program loaded. Start it with SYS " + std::to_string(fileAddr) + "." };
+    }
+
+    uint16_t line = addr;                               // rebuild the line links
+    while (line < addr + n && ram_.read(uint16_t(line + 1)) != 0) {
+        uint16_t p = uint16_t(line + 4);
+        while (p < addr + n && ram_.read(p) != 0) ++p;
+        ++p;
+        ram_.write(line, uint8_t(p));
+        ram_.write(uint16_t(line + 1), uint8_t(p >> 8));
+        line = p;
+    }
+    const uint16_t end = uint16_t(addr + n);
+    for (int i = 0; i < 3; ++i) {                       // VARTAB, ARYTAB, STREND
+        ram_.write(uint16_t(l->vartab + i * 2),     uint8_t(end));
+        ram_.write(uint16_t(l->vartab + i * 2 + 1), uint8_t(end >> 8));
+    }
+    static const char kRun[] = "RUN\r";
+    for (int i = 0; i < 4; ++i) ram_.write(uint16_t(l->queue + i), uint8_t(kRun[i]));
+    ram_.write(l->queueLen, 4);
+    return { true, "Program loaded and started." };
+}
+
+// ---------------------------------------------------------------------------
+// Apple II keyboard — sends characters, not key positions. Letters arrive in
+// capitals, as with Caps Lock down, because the ROMs' BASIC wants them; the
+// host's Caps Lock switches an IIe to lower case.
 // ---------------------------------------------------------------------------
 void Machine::installAppleIIKeyHandler() {
     auto shiftHeld = std::make_shared<bool>(false);
     auto ctrlHeld  = std::make_shared<bool>(false);
+    auto lowerCase = std::make_shared<bool>(false);
+    auto held      = std::make_shared<std::unordered_set<int>>();
 
     keyMapper_ = std::make_unique<LambdaKeyMapper>(
-        [this, shiftHeld, ctrlHeld](int sym, bool pressed) {
+        [this, shiftHeld, ctrlHeld, lowerCase, held](int sym, bool pressed) {
         // Track modifier keys
         if (sym == SDLK_LSHIFT || sym == SDLK_RSHIFT) { *shiftHeld = pressed; return; }
         if (sym == SDLK_LCTRL  || sym == SDLK_RCTRL)  { *ctrlHeld  = pressed; return; }
-        if (!pressed) return;  // Apple II keyboard only generates key-down events
+        if (sym == SDLK_LALT) { appleIIIO_.setButton(0, pressed); return; }   // Open Apple
+        if (sym == SDLK_RALT) { appleIIIO_.setButton(1, pressed); return; }   // Closed Apple
+        if (sym == SDLK_CAPSLOCK) {
+            if (pressed && appleIIIO_.isIIe()) *lowerCase = !*lowerCase;
+            return;
+        }
+        if (pressed) held->insert(sym); else held->erase(sym);
+        appleIIIO_.setKeyDown(!held->empty());
+        if (!pressed) return;
 
         uint8_t ascii = 0;
 
         // Special keys
         switch (sym) {
             case SDLK_RETURN:    ascii = 0x0D; break;
-            case SDLK_BACKSPACE: ascii = 0x7F; break;
+            case SDLK_BACKSPACE: ascii = 0x08; break;
             case SDLK_ESCAPE:    ascii = 0x1B; break;
             case SDLK_TAB:       ascii = 0x09; break;
             case SDLK_LEFT:      ascii = 0x08; break;
@@ -246,7 +459,7 @@ void Machine::installAppleIIKeyHandler() {
         if (!ascii && sym >= 'a' && sym <= 'z') {
             if (*ctrlHeld)
                 ascii = static_cast<uint8_t>(sym & 0x1F);
-            else if (*shiftHeld)
+            else if (*shiftHeld || !*lowerCase)
                 ascii = static_cast<uint8_t>(sym - 32);  // uppercase
             else
                 ascii = static_cast<uint8_t>(sym);
@@ -276,21 +489,32 @@ void Machine::installAppleIIKeyHandler() {
 
         if (ascii) appleIIIO_.pressKey(ascii);
         },
-        [this]() { appleIIIO_.pressKey(0); }
+        [this, shiftHeld, ctrlHeld, held]() {
+            *shiftHeld = *ctrlHeld = false;
+            held->clear();
+            appleIIIO_.setKeyDown(false);
+            appleIIIO_.setButton(0, false);
+            appleIIIO_.setButton(1, false);
+        }
     );
 }
 
 void Machine::buildDefaultMap() {
     activeFixedDevices_ = { &vic_, &sid_, &cia1_, &cia2_ };
-    keyMapper_ = std::make_unique<C64StandardKeyMapper>(cia1_);
+    installC64Keyboard(false);
+    vic_.connectMemory(nullptr, nullptr);
+    vicActive_ = true;
+    irqLine_   = [this] { return vic_.irqAsserted() || cia1_.irqAsserted(); };
+    nmiLine_   = [this] { return cia2_.irqAsserted(); };
+    clockHz_   = 1'000'000.0;
+    activeScreen_ = { VIC6566::WIDTH, VIC6566::HEIGHT, vic_.framebuffer() };
     // Bus iterates entries in registration order — higher-priority devices
     // must be registered first so they shadow the catch-all RAM entry.
     bus_.addDevice(0xD000, 0xD3FF, &vic_,  "VIC-IIe $D000–$D3FF");
     bus_.addDevice(0xD400, 0xD7FF, &sid_,  "SID $D400–$D7FF");
     bus_.addDevice(0xF100, 0xF1FF, &cia1_, "CIA1 $F100–$F1FF");
     bus_.addDevice(0xF200, 0xF2FF, &cia2_, "CIA2 $F200–$F2FF");
-    // CHAR_OUT is a special case handled directly in Bus before the loop;
-    // this sentinel entry (nullptr device) exists only for the designer panel.
+    // The null device is what makes $F000 the CHAR_OUT port (see Bus).
     bus_.addDevice(0xF000, 0xF000, nullptr, "CHAR_OUT $F000 (debug port)");
     // RAM covers everything else — vectors at $FFFC/$FFFD live here too.
     bus_.addDevice(0x0000, 0xFFFF, &ram_,  "RAM  $0000–$FFFF");
@@ -304,12 +528,8 @@ void Machine::setRomsWritable(bool writable) {
 }
 
 void Machine::resetAddressMap() {
-    bus_.clearDevices();
-    dynamicDevices_.clear();
-    hasPreset_ = false;
-    activeScreen_ = { VIC6566::WIDTH, VIC6566::HEIGHT, vic_.framebuffer() };
+    clearForPreset();
     activeCpu_ = &cpu8502_;
-    keyMapper_ = nullptr;
     buildDefaultMap();
 }
 
@@ -323,26 +543,65 @@ ROM* Machine::mountROM(uint16_t start, uint16_t end,
     return ptr;
 }
 
+// Return every part to its unwired power-on state. Nothing of the previous
+// machine may survive: callbacks hold pointers into dynamicDevices_, and a SID
+// left with a note on would drone over the next machine.
 void Machine::clearForPreset() {
     hasPreset_ = false;
+    preset_    = {};
+    cpu6510_.onIOWrite = nullptr;
     bus_.clearDevices();
-    dynamicDevices_.clear();
     activeFixedDevices_.clear();
+    keyMapper_ = nullptr;
+    irqLine_ = nullptr;
+    nmiLine_ = nullptr;
+    speaker_ = nullptr;
+    nmiPrev_ = false;
+    vicActive_ = false;
+    disableWarpLoad();
+    warpKernal_ = false;
+    vic_.connectMemory(nullptr, nullptr);
+    vic6560_.connectMemory(nullptr, nullptr);
+    petVideo_.connectMemory(nullptr, nullptr);
+    petVideo_.onRetrace = nullptr;
+    cpuZ80_.setPortHandlers(nullptr, nullptr);
+    for (VIA6522* v : { &via1_, &via2_ }) { v->readA = nullptr; v->readB = nullptr; v->onOutput = nullptr; }
+    for (PIA6520* p : { &pia1_, &pia2_ }) { p->readA = nullptr; p->readB = nullptr; }
     epyxFastLoad_.eject();
     c64IOSpace_.setCartridge(nullptr);
-    warpLoadTrap_.setActive(false);
-    warpLoadTrap_.onActivate_ = nullptr;
+    std::fill(std::begin(matrix_), std::end(matrix_), 0xFF);
+    std::fill(std::begin(joy_), std::end(joy_), 0);
+    cia1_.disconnectAllIEC();
+    cia2_.disconnectAllIEC();
+    cia1_.clearAllKeys();
+    ula_.clearAllKeys();
+    dynamicDevices_.clear();
+    ram_.reset();
+    sid_.reset();
+    vic_.reset();
+    cia1_.reset();
+    cia2_.reset();
+    audio_.clear();
 }
 
-void Machine::enableWarpLoad()  { warpLoadTrap_.setActive(true); }
-void Machine::disableWarpLoad() { warpLoadTrap_.setActive(false); }
+// ---------------------------------------------------------------------------
+// Warp load
+// ---------------------------------------------------------------------------
 
-ROM* Machine::loadROM(const std::string& label, const std::string& filePath) {
-    auto rom = std::make_unique<ROM>(label);
-    if (!rom->loadFromFile(filePath)) return nullptr;
-    ROM* ptr = rom.get();
-    dynamicDevices_.push_back(std::move(rom));
-    return ptr;  // intentionally NOT added to bus
+namespace {
+// Stock C64 KERNAL (901227): the LOAD routine once it has settled on a serial
+// device and a non-empty name, its success exit, and "file not found".
+constexpr uint16_t kLoadSerial = 0xF4BF, kLoadDone = 0xF5A9, kFileNotFound = 0xF704;
+}
+
+void Machine::enableWarpLoad(std::function<bool()> handler) {
+    warpHandler_ = warpKernal_ ? std::move(handler) : nullptr;
+}
+void Machine::disableWarpLoad() { warpHandler_ = nullptr; }
+
+void Machine::runWarpLoad() {
+    if (!(cpu6510_.ioData() & 0x02) || ram_.read(0x93) != 0) return;   // KERNAL hidden, or VERIFY
+    cpu6510_.PC = warpHandler_() ? kLoadDone : kFileNotFound;
 }
 
 BankedMemory* Machine::mountBankedMemory(uint16_t primaryStart, uint16_t primaryEnd,
@@ -419,133 +678,39 @@ void Machine::unmountAt(size_t busIndex) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Apple IIe preset
-// ---------------------------------------------------------------------------
-
-MachineConfigResult Machine::buildAppleIIePreset(const std::string& romPath) {
-    clearForPreset();
-
-    // 48 KB RAM $0000-$BFFF
-    bus_.addDevice(0x0000, 0xBFFF, &ram_, "RAM $0000-$BFFF");
-
-    // Disk II soft switches $C0E0-$C0EF (slot 6) — must be before AppleIIIO
-    diskII_.reset();
-    bus_.addDevice(0xC0E0, 0xC0EF, &diskII_, "Disk II $C0E0-$C0EF");
-
-    // I/O soft switches $C000-$C0FF (first on bus — takes priority over ROM)
-    bus_.addDevice(0xC000, 0xC0FF, &appleIIIO_, "Apple IIe I/O $C000-$C0FF");
-
-    // ROM mounting — auto-detect file size:
-    //   12 KB (0x3000): main ROM only → mount at $D000-$FFFF
-    //   16 KB (0x4000): full ROM      → mount at $C000-$FFFF
-    //   32 KB (0x8000): combined ROM  → skip first 16 KB, mount at $C000-$FFFF
-    size_t   romFileSize = 0;
-    size_t   romSkip     = 0;
-    uint16_t romStart    = 0xC000;
-    {
-        std::ifstream probe(romPath, std::ios::binary | std::ios::ate);
-        if (probe) romFileSize = static_cast<size_t>(probe.tellg());
-    }
-    if      (romFileSize == 0x8000) { romSkip = 0x4000; romStart = 0xC000; }
-    else if (romFileSize == 0x3000) {                   romStart = 0xD000; }
-
-    char romLabel[40];
-    std::snprintf(romLabel, sizeof(romLabel), "Apple IIe ROM $%04X-$FFFF", romStart);
-    auto romObj = std::make_unique<ROM>(romLabel);
-    if (!romObj->loadFromFile(romPath, romSkip))
-        return { false, "Cannot load Apple IIe ROM: " + romPath };
-    ROM* rom = romObj.get();
-    dynamicDevices_.push_back(std::move(romObj));
-    bus_.addDevice(romStart, 0xFFFF, rom, romLabel);
-
-    // Wire soft-switch callbacks from IO → video
-    appleIIIO_.onTextMode = [this](bool t) { appleIIVideo_.setTextMode(t); };
-    appleIIIO_.onPage2    = [this](bool p) { appleIIVideo_.setPage2(p);    };
-    appleIIIO_.onHiRes    = [this](bool h) { appleIIVideo_.setHiRes(h);    };
-    appleIIIO_.onMixed    = [this](bool m) { appleIIVideo_.setMixed(m);    };
-
-    appleIIIO_.reset();
-    appleIIVideo_.reset();
-
-    // Switch to WDC 65C02 and reset
-    activeCpu_ = &cpu65c02_;
-    activeCpu_->reset();
-
-    activeFixedDevices_ = { &appleIIVideo_ };
-    installAppleIIKeyHandler();
-
-    activeScreen_ = { AppleIIVideo::WIDTH, AppleIIVideo::HEIGHT,
-                      appleIIVideo_.framebuffer() };
-
-    hasPreset_         = true;
-    preset_.name       = "apple2e";
-    preset_.kernalPath = romPath;
-
-    return { true, "Apple IIe preset built." };
-}
-
-// ---------------------------------------------------------------------------
-// Spectrum 48K preset
-// ---------------------------------------------------------------------------
-
-MachineConfigResult Machine::buildSpectrumPreset(const std::string& romPath) {
-    clearForPreset();
-
-    // 16 KB ROM at $0000–$3FFF
-    ROM* rom = mountROM(0x0000, 0x3FFF, "Spectrum ROM $0000-$3FFF", romPath);
-    if (!rom)
-        return { false, "Cannot load Spectrum ROM: " + romPath };
-
-    // 48 KB RAM at $4000–$FFFF (screen RAM lives in $4000–$57FF / attrs $5800–$5AFF)
-    bus_.addDevice(0x4000, 0xFFFF, &ram_, "RAM  $4000–$FFFF");
-
-    // Wire ULA port I/O to the Z80
-    cpuZ80_.setPortHandlers(
-        [this](uint16_t port) -> uint8_t { return ula_.portRead(port); },
-        [this](uint16_t port, uint8_t val) { ula_.portWrite(port, val); }
-    );
-
-    // ULA fires interrupt → Z80 IRQ
-    ula_.onIRQ = [this]() { cpuZ80_.irq(); };
-
-    ula_.reset();
-    ula_.connectBus(&bus_);
-
-    // Switch to Z80 and reset
-    activeCpu_ = &cpuZ80_;
-    activeCpu_->reset();
-
-    activeFixedDevices_ = { &ula_ };
-    installULAKeyHandler();
-
-    // Point the active screen at the ULA framebuffer
-    activeScreen_ = { ULA::WIDTH, ULA::HEIGHT, ula_.framebuffer() };
-
-    hasPreset_ = true;
-    preset_.name  = "spectrum48";
-    preset_.kernalPath = romPath;
-
-    return { true, "Spectrum 48K preset built." };
-}
-
 void Machine::keyEvent(int sym, bool pressed) { if (keyMapper_) keyMapper_->keyEvent(sym, pressed); }
 void Machine::clearKeys()                     { if (keyMapper_) keyMapper_->clearKeys(); }
 
 void Machine::reset() {
+    ram_.reset();
     for (IBusDevice* dev : activeFixedDevices_) dev->reset();
-    bus_.reset();   // resets RAM and any dynamic devices
+    bus_.reset();   // dynamic devices and anything mapped directly
+    audio_.clear();
+    nmiPrev_ = false;
     activeCpu_->reset();
 }
 
-void Machine::clock() {
+bool Machine::tick() {
     for (IBusDevice* dev : activeFixedDevices_) dev->clock();
     bus_.clock();   // ticks dynamic devices; skips fixed chips above
+
+    if (irqLine_) activeCpu_->setIRQLine(irqLine_());
+    if (nmiLine_) {
+        const bool level = nmiLine_();
+        if (level && !nmiPrev_) activeCpu_->nmi();
+        nmiPrev_ = level;
+    }
+    if (speaker_) audio_.add(speaker_());
+    if (vicActive_ && vic_.cpuStalled()) return false;
+    if (warpHandler_ && cpu6510_.PC == kLoadSerial && activeCpu_->complete()) runWarpLoad();
+    activeCpu_->clock();
+    return true;
 }
 
 bool Machine::selectCPU(const std::string& name) {
     ICPU* next = nullptr;
     if      (name == cpu6510_.cpuName())  next = &cpu6510_;
+    else if (name == cpu6502_.cpuName())  next = &cpu6502_;
     else if (name == cpu8502_.cpuName())  next = &cpu8502_;
     else if (name == cpu65c02_.cpuName()) next = &cpu65c02_;
     else if (name == cpuZ80_.cpuName())   next = &cpuZ80_;
@@ -557,15 +722,6 @@ bool Machine::selectCPU(const std::string& name) {
 
 void Machine::setCharOutCallback(std::function<void(uint8_t)> cb) {
     bus_.onCharOut = std::move(cb);
-}
-
-void Machine::setIRQCallback(std::function<void()> cb) {
-    cia1_.onIRQ = cb;
-    vic_.onIRQ  = std::move(cb);
-}
-
-void Machine::setNMICallback(std::function<void()> cb) {
-    cia2_.onIRQ = std::move(cb);
 }
 
 // ---------------------------------------------------------------------------
@@ -640,6 +796,14 @@ const char* Machine::idForDevice(const IBusDevice* dev) const {
     if (dev == &ula_)          return "ula";
     if (dev == &appleIIVideo_) return "apple2e_video";
     if (dev == &appleIIIO_)    return "apple2e_io";
+    if (dev == &appleIIMemory_) return "apple2_memory";
+    if (dev == &diskII_)        return "disk2";
+    if (dev == &vic6560_)       return "vic6560";
+    if (dev == &petVideo_)      return "pet_video";
+    if (dev == &via1_)          return "via1";
+    if (dev == &via2_)          return "via2";
+    if (dev == &pia1_)          return "pia1";
+    if (dev == &pia2_)          return "pia2";
     if (dev == &c64IOSpace_)    return "c64_io_space";
     if (dev == &epyxFastLoad_)  return "epyx_fastload";
     if (dev == nullptr)         return "char_out";
@@ -684,9 +848,7 @@ MachineConfigResult Machine::saveConfig(const std::string& path, int cyclesPerFr
         root["version"] = 2;
         root["preset"]  = preset_.name;
         json pc;
-        pc["kernal"]              = preset_.kernalPath;
-        pc["basic"]               = preset_.basicPath;
-        pc["char"]                = preset_.charPath;
+        for (const auto& [key, romPath] : preset_.roms) pc[key] = romPath;
         pc["key_matrix_transpose"] = preset_.keyMatrixTranspose;
         root["preset_config"]     = pc;
         if (cyclesPerFrame > 0)
@@ -785,49 +947,30 @@ MachineConfigResult Machine::loadConfig(const std::string& path) {
     // Version 2: preset block — reconstruct via the appropriate builder.
     if (root.contains("preset")) {
         const std::string preset = root["preset"].get<std::string>();
-        if (preset == "c64") {
-            const auto& pc   = root["preset_config"];
-            const std::string kernal = pc.value("kernal", "");
-            const std::string basic  = pc.value("basic",  "");
-            const std::string chr    = pc.value("char",   "");
-            const bool        xpose  = pc.value("key_matrix_transpose", false);
-            auto result = buildC64Preset(kernal, basic, chr, xpose);
-            if (!result.ok) return result;
-            result.message            = "[Config] Loaded: " + path + "  (preset: C64)";
-            result.hasPreset          = true;
-            result.presetType         = "c64";
-            result.keyMatrixTranspose = xpose;
-            result.cyclesPerFrame     = root.value("cycles_per_frame", 0);
-            return result;
-        }
-        if (preset == "spectrum48") {
-            const auto& pc  = root["preset_config"];
-            const std::string rom = pc.value("kernal", "");
-            auto result = buildSpectrumPreset(rom);
-            if (!result.ok) return result;
-            result.message        = "[Config] Loaded: " + path + "  (preset: Spectrum 48K)";
-            result.hasPreset      = true;
-            result.presetType     = "spectrum48";
-            result.cyclesPerFrame = root.value("cycles_per_frame", 0);
-            return result;
-        }
-        if (preset == "apple2e") {
-            const auto& pc  = root["preset_config"];
-            const std::string rom = pc.value("kernal", "");
-            auto result = buildAppleIIePreset(rom);
-            if (!result.ok) return result;
-            result.message        = "[Config] Loaded: " + path + "  (preset: Apple IIe)";
-            result.hasPreset      = true;
-            result.presetType     = "apple2e";
-            result.cyclesPerFrame = root.value("cycles_per_frame", 0);
-            return result;
-        }
-        return { false, "[Config] Error: unknown preset '" + preset + "'" };
+        const json pc = root.value("preset_config", json::object());
+        RomPaths roms;
+        for (const auto& [key, value] : pc.items())
+            if (value.is_string()) roms[key] = value.get<std::string>();
+        // Files written before v0.36 stored single-ROM machines under "kernal".
+        if (!roms.count("rom") && roms.count("kernal")) roms["rom"] = roms["kernal"];
+        const bool xpose = pc.value("key_matrix_transpose", false);
+
+        auto result = buildPreset(preset, roms, xpose);
+        if (!result.ok) return result;
+        result.message            = "[Config] Loaded: " + path + "  (" + result.message + ")";
+        result.hasPreset          = true;
+        result.presetType         = preset;
+        result.keyMatrixTranspose = xpose;
+        result.cyclesPerFrame     = root.value("cycles_per_frame", 0);
+        return result;
     }
 
     if (!root.contains("devices") || !root["devices"].is_array())
         return { false, "[Config] Error: missing 'devices' array" };
 
+    // Start from the default machine's wiring so nothing of a previous preset
+    // is left, then replace its address map with the one in the file.
+    resetAddressMap();
     bus_.clearDevices();
 
     for (const auto& entry : root["devices"]) {

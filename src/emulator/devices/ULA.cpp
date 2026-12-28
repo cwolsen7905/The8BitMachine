@@ -48,6 +48,8 @@ ULA::ULA() {
 
 void ULA::reset() {
     border_     = 7;
+    beeper_     = false;
+    kempston_   = 0;
     clockCnt_   = 0;
     frameCount_ = 0;
     flashState_ = false;
@@ -65,7 +67,6 @@ void ULA::clock() {
         // Flash toggles every 16 frames (≈ 3.125 Hz at 50 Hz)
         if ((frameCount_ & 0x0F) == 0) flashState_ = !flashState_;
         renderFrame();
-        if (onIRQ) onIRQ();
     }
 }
 
@@ -74,6 +75,7 @@ void ULA::clock() {
 // ============================================================================
 
 uint8_t ULA::portRead(uint16_t port) {
+    if ((port & 0xFF) == 0x1F) return kempston_;
     if (port & 0x01) return 0xFF;   // only even ports
 
     uint8_t upper  = uint8_t(port >> 8);
@@ -90,6 +92,7 @@ uint8_t ULA::portRead(uint16_t port) {
 void ULA::portWrite(uint16_t port, uint8_t val) {
     if (port & 0x01) return;
     border_ = val & 0x07;
+    beeper_ = val & 0x10;
 }
 
 // ============================================================================
@@ -148,8 +151,8 @@ void ULA::renderFrame() {
         uint16_t attrRow  = uint16_t(0x5800 + (y / 8) * 32);
 
         for (int col = 0; col < 32; ++col) {
-            uint8_t pixels = bus_->read(screenRow + col);
-            uint8_t attr   = bus_->read(attrRow  + col);
+            uint8_t pixels = bus_->peek(uint16_t(screenRow + col));
+            uint8_t attr   = bus_->peek(uint16_t(attrRow + col));
 
             uint8_t inkIdx   =  attr & 0x07;
             uint8_t paperIdx = (attr >> 3) & 0x07;

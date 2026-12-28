@@ -53,6 +53,8 @@ void CIA6526::reset() {
     sdr_      = 0x00;
     icrMask_  = 0x00;
     icrFlags_ = 0x00;
+    joystickA_ = joystickB_ = 0xFF;
+    if (onPortA) onPortA(portAPins());
 }
 
 // ---------------------------------------------------------------------------
@@ -87,15 +89,16 @@ void CIA6526::clock() {
     }
 }
 
+void CIA6526::raise(uint8_t source) {
+    icrFlags_ |= source;
+    if (icrMask_ & source) icrFlags_ |= ICR_IR;
+}
+
 void CIA6526::timerAUnderflow() {
     timerACounter_ = timerALatch_;
     if (cra_ & CRA_ONESHOT) cra_ &= ~CRA_START;
 
-    icrFlags_ |= ICR_TA;
-    if (icrMask_ & ICR_TA) {
-        icrFlags_ |= ICR_IR;
-        if (onIRQ) onIRQ();
-    }
+    raise(ICR_TA);
 
     // Drive Timer B if in INMODE=1 (count TA underflows)
     if ((crb_ & CRB_START) && (crb_ & CRB_INMODE)) {
@@ -110,11 +113,7 @@ void CIA6526::timerBUnderflow() {
     timerBCounter_ = timerBLatch_;
     if (crb_ & CRB_ONESHOT) crb_ &= ~CRB_START;
 
-    icrFlags_ |= ICR_TB;
-    if (icrMask_ & ICR_TB) {
-        icrFlags_ |= ICR_IR;
-        if (onIRQ) onIRQ();
-    }
+    raise(ICR_TB);
 }
 
 // ---------------------------------------------------------------------------
@@ -169,11 +168,7 @@ void CIA6526::checkTODAlarm() {
         todMin_  == todAlarmMin_  &&
         (todHr_ & TOD_HR_WRITE_MASK) == (todAlarmHr_ & TOD_HR_WRITE_MASK)) {
 
-        icrFlags_ |= ICR_TOD;
-        if (icrMask_ & ICR_TOD) {
-            icrFlags_ |= ICR_IR;
-            if (onIRQ) onIRQ();
-        }
+        raise(ICR_TOD);
     }
 }
 
@@ -181,18 +176,41 @@ void CIA6526::checkTODAlarm() {
 // Register read
 // ---------------------------------------------------------------------------
 
+uint8_t CIA6526::readPRB() const {
+    // Keyboard scan: every column driven low on port A pulls down the rows of
+    // its pressed keys. Joystick 1 shares the row lines.
+    const uint8_t colsLow = static_cast<uint8_t>(~(portAPins() & joystickA_));
+    uint8_t result = static_cast<uint8_t>(prb_ | ~ddrb_);
+    for (int col = 0; col < 8; ++col)
+        if (colsLow & (1 << col)) result &= keyMatrix_[col];
+    return result & joystickB_;
+}
+
+uint8_t CIA6526::peek(uint16_t offset) const {
+    switch (offset & 0x0F) {
+        case REG_PRA:    return static_cast<uint8_t>(portAPins() & joystickA_);
+        case REG_ICR:    return icrFlags_;
+        case REG_TOD_HR: return todHr_;
+        case REG_TOD_10: return tod10_;
+        default:         return read(offset);
+    }
+}
+
 uint8_t CIA6526::read(uint16_t offset) const {
     switch (offset & 0x0F) {
         case REG_PRA: {
             // Poll live IEC lines so tight KERNAL read loops see asynchronous changes
             const_cast<CIA6526*>(this)->updateIECInputBits();
 
-            uint8_t out = pra_ & ddra_;
-            uint8_t in  = iecInputBits_ & ~ddra_;
-
-            // Removed hack simulating ack when CLK high
-
-            uint8_t val = out | in;
+            // Undriven inputs float high; only the IEC lines pull bits 6-7 low.
+            const uint8_t pull = iecDevices_.empty() ? 0xFF : (0x3F | iecInputBits_);
+            uint8_t val = (pra_ & ddra_) | (pull & ~ddra_);
+            // The matrix works both ways: a row driven low on port B pulls the
+            // columns of any pressed key low here.
+            const uint8_t rowsLow = ddrb_ & ~prb_;
+            if (rowsLow)
+                for (int col = 0; col < 8; ++col)
+                    if (~keyMatrix_[col] & rowsLow) val &= ~(1 << col);
             val &= joystickA_;   // Joy 2 on C64: bits 0-4 active-low
             if (!iecDevices_.empty() && val != iecLastReadPRA_) {
                 iecLastReadPRA_ = val;
@@ -205,17 +223,7 @@ uint8_t CIA6526::read(uint16_t offset) const {
             }
             return val;
         }
-        case REG_PRB: {
-            // C64 keyboard scan: KERNAL writes one PA bit low to select a column,
-            // then reads PB to find which rows are active (active-low, key=0).
-            // pra_ holds the last value written — bit N=0 means column N is selected.
-            uint8_t result = 0xFF;
-            for (int col = 0; col < 8; ++col)
-                if (!(pra_ & (1 << col)))
-                    result &= keyMatrix_[col];
-            result &= joystickB_;  // Joy 1 on C64: bits 0-4 active-low
-            return result;
-        }
+        case REG_PRB:  return readPRB();
         case REG_DDRA: return ddra_;
         case REG_DDRB: return ddrb_;
 
@@ -238,8 +246,9 @@ uint8_t CIA6526::read(uint16_t offset) const {
         case REG_TOD_SEC: return todLatched_ ? todLatchSec_ : todSec_;
         case REG_TOD_10: {
             auto* self = const_cast<CIA6526*>(this);
+            const bool wasLatched = todLatched_;
             self->todLatched_ = false;
-            return todLatch10_;  // return frozen snapshot, not live counter
+            return wasLatched ? todLatch10_ : tod10_;
         }
 
         case REG_SDR: return sdr_;
@@ -265,6 +274,7 @@ void CIA6526::write(uint16_t offset, uint8_t value) {
     switch (offset & 0x0F) {
         case REG_PRA:
             pra_ = value;
+            if (onPortA) onPortA(portAPins());
             notifyIEC();
             {
                 uint8_t prb = 0xFF;
@@ -279,6 +289,7 @@ void CIA6526::write(uint16_t offset, uint8_t value) {
         case REG_PRB:  prb_  = value; break;
         case REG_DDRA:
             ddra_ = value;
+            if (onPortA) onPortA(portAPins());
             notifyIEC();  // DDRA direction change can release/assert IEC lines
             break;
         case REG_DDRB: ddrb_ = value; break;
@@ -334,6 +345,8 @@ void CIA6526::write(uint16_t offset, uint8_t value) {
         case REG_ICR:
             if (value & ICR_SET_BIT) icrMask_ |=  (value & ICR_SOURCES);
             else                     icrMask_ &= ~(value & ICR_SOURCES);
+            // Unmasking a source that is already pending interrupts at once.
+            if (icrFlags_ & icrMask_ & ICR_SOURCES) icrFlags_ |= ICR_IR;
             break;
 
         case REG_CRA:

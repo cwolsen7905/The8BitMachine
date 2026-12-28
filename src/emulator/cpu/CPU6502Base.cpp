@@ -209,47 +209,52 @@ void CPU6502Base::reset() {
     fetched_ = 0x00;
     addrAbs_ = addrRel_ = 0x0000;
     cycles_  = 8;
+    irqMask_  = true;
+    nmiLatch_ = false;
 }
 
 void CPU6502Base::clock() {
     if (cycles_ == 0) {
-        opcode_ = busRead(PC++);
-        setFlag(U, true);
-        cycles_ = lookup_[opcode_].cycles;
-        uint8_t e1 = (this->*lookup_[opcode_].addrmode)();
-        uint8_t e2 = (this->*lookup_[opcode_].operate )();
-        cycles_ += (e1 & e2);
-        setFlag(U, true);
+        if (nmiLatch_) {
+            nmiLatch_ = false;
+            interrupt(kVecNMI, 7);
+        } else if (irqLine_ && !irqMask_) {
+            interrupt(kVecIRQ, 7);
+        } else {
+            const bool maskBefore = getFlag(I);
+            opcode_ = busRead(PC++);
+            setFlag(U, true);
+            cycles_ = lookup_[opcode_].cycles;
+            uint8_t e1 = (this->*lookup_[opcode_].addrmode)();
+            uint8_t e2 = (this->*lookup_[opcode_].operate )();
+            cycles_ += (e1 & e2);
+            setFlag(U, true);
+            // CLI, SEI and PLP change I after the interrupt poll, so their
+            // effect on interrupts starts one instruction later.
+            const bool lags = opcode_ == 0x58 || opcode_ == 0x78 || opcode_ == 0x28;
+            irqMask_ = lags ? maskBefore : getFlag(I);
+        }
     }
     --cycles_;
 }
 
 bool CPU6502Base::complete() const { return cycles_ == 0; }
 
-void CPU6502Base::irq() {
-    if (getFlag(I)) return;
+void CPU6502Base::interrupt(uint16_t vector, uint8_t cycles) {
     stackPush((PC >> 8) & 0xFF);
     stackPush(PC & 0xFF);
-    setFlag(B, false); setFlag(U, true);
-    stackPush(P);
+    stackPush((P & ~static_cast<uint8_t>(B)) | static_cast<uint8_t>(U));
     setFlag(I, true);
-    uint16_t lo = busRead(kVecIRQ);
-    uint16_t hi = busRead(kVecIRQ + 1);
+    if (!nmosBug_) setFlag(D, false);   // CMOS leaves decimal mode
+    irqMask_ = true;
+    uint16_t lo = busRead(vector);
+    uint16_t hi = busRead(vector + 1);
     PC = (hi << 8) | lo;
-    cycles_ = 7;
+    cycles_ = cycles;
 }
 
-void CPU6502Base::nmi() {
-    stackPush((PC >> 8) & 0xFF);
-    stackPush(PC & 0xFF);
-    setFlag(B, false); setFlag(U, true);
-    stackPush(P);
-    setFlag(I, true);
-    uint16_t lo = busRead(kVecNMI);
-    uint16_t hi = busRead(kVecNMI + 1);
-    PC = (hi << 8) | lo;
-    cycles_ = 8;
-}
+void CPU6502Base::irq() { if (!getFlag(I)) interrupt(kVecIRQ, 7); }
+void CPU6502Base::nmi() { nmiLatch_ = true; }
 
 // ============================================================================
 // Addressing modes
@@ -331,9 +336,11 @@ uint8_t CPU6502Base::AIIX() {
 // Instructions — NMOS / shared
 // ============================================================================
 
-uint8_t CPU6502Base::ADC() {
-    fetch();
-    const uint16_t a = A, m = fetched_, c = getFlag(C);
+uint8_t CPU6502Base::ADC() { fetch(); adc(fetched_); return 1; }
+uint8_t CPU6502Base::SBC() { fetch(); sbc(fetched_); return 1; }
+
+void CPU6502Base::adc(uint8_t mem) {
+    const uint16_t a = A, m = mem, c = getFlag(C);
     const uint16_t bin = a + m + c;          // binary result
 
     if (getFlag(D)) {
@@ -358,18 +365,17 @@ uint8_t CPU6502Base::ADC() {
             setFlag(V, (~(a ^ m) & (a ^ res)) & 0x0080);
             ++cycles_;
         }
-        A = res;  return 1;
+        A = res;  return;
     }
 
     setFlag(C, bin > 0x00FF);
     setFlag(Z, (bin & 0x00FF) == 0);
     setFlag(N, bin & 0x0080);
     setFlag(V, (~(a ^ m) & (a ^ bin)) & 0x0080);
-    A = bin & 0x00FF;  return 1;
+    A = bin & 0x00FF;
 }
-uint8_t CPU6502Base::SBC() {
-    fetch();
-    const uint16_t a = A, m = fetched_, c = getFlag(C);
+void CPU6502Base::sbc(uint8_t mem) {
+    const uint16_t a = A, m = mem, c = getFlag(C);
     const uint16_t val = m ^ 0x00FF;
     const uint16_t bin = a + val + c;        // binary result drives all flags
 
@@ -391,10 +397,10 @@ uint8_t CPU6502Base::SBC() {
             setFlag(N, res & 0x80);
             ++cycles_;
         }
-        A = res;  return 1;
+        A = res;  return;
     }
 
-    A = bin & 0x00FF;  return 1;
+    A = bin & 0x00FF;
 }
 uint8_t CPU6502Base::AND() { fetch(); A = A & fetched_; setFlag(Z, A==0); setFlag(N, A&0x80); return 1; }
 uint8_t CPU6502Base::ORA() { fetch(); A = A | fetched_; setFlag(Z, A==0); setFlag(N, A&0x80); return 1; }
@@ -505,9 +511,10 @@ uint8_t CPU6502Base::RTS() {
 }
 uint8_t CPU6502Base::BRK() {
     ++PC;
-    setFlag(I, true);
     stackPush((PC >> 8) & 0xFF); stackPush(PC & 0xFF);
-    setFlag(B, true); stackPush(P); setFlag(B, false);
+    stackPush(P | static_cast<uint8_t>(B) | static_cast<uint8_t>(U));
+    setFlag(I, true);                  // after the push: RTI must restore the old mask
+    if (!nmosBug_) setFlag(D, false);
     uint16_t lo = busRead(kVecIRQ); uint16_t hi = busRead(kVecIRQ + 1);
     PC = (hi << 8) | lo;  return 0;
 }
@@ -529,6 +536,88 @@ uint8_t CPU6502Base::SEI() { setFlag(I,true);  return 0; }
 
 uint8_t CPU6502Base::NOP() { return 0; }
 uint8_t CPU6502Base::XXX() { return 0; }
+
+// ============================================================================
+// Undocumented NMOS opcodes
+//
+// These fall out of the 6502's incomplete opcode decoding and are stable
+// enough that games and loaders use them. Before they were implemented each
+// one ran as a one-byte NOP, which left its operand bytes to be executed as
+// code.
+// ============================================================================
+
+void CPU6502Base::addIllegalOpcodes() {
+    using C6 = CPU6502Base;
+    using Op = uint8_t (C6::*)();
+    // Read-modify-write + ALU family: same eight-column layout for each.
+    auto rmw = [this](uint8_t base, const char* n, Op op) {
+        lookup_[base + 0x03] = { n, op, &C6::IZX, 8 };
+        lookup_[base + 0x07] = { n, op, &C6::ZP0, 5 };
+        lookup_[base + 0x0F] = { n, op, &C6::ABS, 6 };
+        lookup_[base + 0x13] = { n, op, &C6::IZY, 8 };
+        lookup_[base + 0x17] = { n, op, &C6::ZPX, 6 };
+        lookup_[base + 0x1B] = { n, op, &C6::ABY, 7 };
+        lookup_[base + 0x1F] = { n, op, &C6::ABX, 7 };
+    };
+    rmw(0x00, "SLO", &C6::SLO);  rmw(0x20, "RLA", &C6::RLA);
+    rmw(0x40, "SRE", &C6::SRE);  rmw(0x60, "RRA", &C6::RRA);
+    rmw(0xC0, "DCP", &C6::DCP);  rmw(0xE0, "ISC", &C6::ISC);
+
+    lookup_[0x83] = { "SAX", &C6::SAX, &C6::IZX, 6 };
+    lookup_[0x87] = { "SAX", &C6::SAX, &C6::ZP0, 3 };
+    lookup_[0x8F] = { "SAX", &C6::SAX, &C6::ABS, 4 };
+    lookup_[0x97] = { "SAX", &C6::SAX, &C6::ZPY, 4 };
+    lookup_[0xA3] = { "LAX", &C6::LAX, &C6::IZX, 6 };
+    lookup_[0xA7] = { "LAX", &C6::LAX, &C6::ZP0, 3 };
+    lookup_[0xAF] = { "LAX", &C6::LAX, &C6::ABS, 4 };
+    lookup_[0xB3] = { "LAX", &C6::LAX, &C6::IZY, 5 };
+    lookup_[0xB7] = { "LAX", &C6::LAX, &C6::ZPY, 4 };
+    lookup_[0xBF] = { "LAX", &C6::LAX, &C6::ABY, 4 };
+    lookup_[0x0B] = lookup_[0x2B] = { "ANC", &C6::ANC, &C6::IMM, 2 };
+    lookup_[0x4B] = { "ALR", &C6::ALR, &C6::IMM, 2 };
+    lookup_[0x6B] = { "ARR", &C6::ARR, &C6::IMM, 2 };
+    lookup_[0x8B] = { "XAA", &C6::XAA, &C6::IMM, 2 };
+    lookup_[0xAB] = { "LXA", &C6::LXA, &C6::IMM, 2 };
+    lookup_[0xCB] = { "SBX", &C6::SBX, &C6::IMM, 2 };
+    lookup_[0xEB] = { "SBC", &C6::SBC, &C6::IMM, 2 };
+    lookup_[0x93] = { "SHA", &C6::SHA, &C6::IZY, 6 };
+    lookup_[0x9F] = { "SHA", &C6::SHA, &C6::ABY, 5 };
+    lookup_[0x9E] = { "SHX", &C6::SHX, &C6::ABY, 5 };
+    lookup_[0x9C] = { "SHY", &C6::SHY, &C6::ABX, 5 };
+    lookup_[0x9B] = { "TAS", &C6::TAS, &C6::ABY, 5 };
+    lookup_[0xBB] = { "LAS", &C6::LAS, &C6::ABY, 4 };
+    for (int op : { 0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2 })
+        lookup_[op] = { "JAM", &C6::JAM, &C6::IMP, 2 };
+}
+
+uint8_t CPU6502Base::SLO() { fetch(); const uint8_t t = fetched_ << 1; setFlag(C, fetched_ & 0x80); busWrite(addrAbs_, t); A |= t; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 0; }
+uint8_t CPU6502Base::RLA() { fetch(); const uint8_t t = (fetched_ << 1) | (getFlag(C) ? 1 : 0); setFlag(C, fetched_ & 0x80); busWrite(addrAbs_, t); A &= t; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 0; }
+uint8_t CPU6502Base::SRE() { fetch(); const uint8_t t = fetched_ >> 1; setFlag(C, fetched_ & 1); busWrite(addrAbs_, t); A ^= t; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 0; }
+uint8_t CPU6502Base::RRA() { fetch(); const uint8_t t = (fetched_ >> 1) | (getFlag(C) ? 0x80 : 0); setFlag(C, fetched_ & 1); busWrite(addrAbs_, t); adc(t); return 0; }
+uint8_t CPU6502Base::DCP() { fetch(); const uint8_t t = fetched_ - 1; busWrite(addrAbs_, t); setFlag(C, A >= t); setFlag(Z, A == t); setFlag(N, (A - t) & 0x80); return 0; }
+uint8_t CPU6502Base::ISC() { fetch(); const uint8_t t = fetched_ + 1; busWrite(addrAbs_, t); sbc(t); return 0; }
+uint8_t CPU6502Base::SAX() { busWrite(addrAbs_, A & X); return 0; }
+uint8_t CPU6502Base::LAX() { fetch(); A = X = fetched_; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 1; }
+uint8_t CPU6502Base::ANC() { AND(); setFlag(C, A & 0x80); return 0; }
+uint8_t CPU6502Base::ALR() { fetch(); A &= fetched_; setFlag(C, A & 1); A >>= 1; setFlag(Z, A == 0); setFlag(N, false); return 0; }
+uint8_t CPU6502Base::ARR() {
+    fetch();
+    A = static_cast<uint8_t>(((A & fetched_) >> 1) | (getFlag(C) ? 0x80 : 0));
+    setFlag(Z, A == 0); setFlag(N, A & 0x80);
+    setFlag(C, A & 0x40); setFlag(V, ((A >> 6) ^ (A >> 5)) & 1);
+    return 0;
+}
+// XAA and LXA mix in an analogue "magic" constant; $EE is the common value.
+uint8_t CPU6502Base::XAA() { fetch(); A = (A | 0xEE) & X & fetched_; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 0; }
+uint8_t CPU6502Base::LXA() { fetch(); A = X = (A | 0xEE) & fetched_; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 0; }
+uint8_t CPU6502Base::SBX() { fetch(); const uint8_t ax = A & X; setFlag(C, ax >= fetched_); X = ax - fetched_; setFlag(Z, X == 0); setFlag(N, X & 0x80); return 0; }
+// The SH* group ANDs with the high byte of the un-indexed address plus one.
+uint8_t CPU6502Base::SHA() { busWrite(addrAbs_, A & X & uint8_t(((addrAbs_ - Y) >> 8) + 1)); return 0; }
+uint8_t CPU6502Base::SHX() { busWrite(addrAbs_, X & uint8_t(((addrAbs_ - Y) >> 8) + 1)); return 0; }
+uint8_t CPU6502Base::SHY() { busWrite(addrAbs_, Y & uint8_t(((addrAbs_ - X) >> 8) + 1)); return 0; }
+uint8_t CPU6502Base::TAS() { SP = A & X; return SHA(); }
+uint8_t CPU6502Base::LAS() { fetch(); A = X = SP = fetched_ & SP; setFlag(Z, A == 0); setFlag(N, A & 0x80); return 1; }
+uint8_t CPU6502Base::JAM() { --PC; return 0; }   // the CPU stops here until reset
 
 // ============================================================================
 // Instructions — 65C02 additions
@@ -566,6 +655,12 @@ uint8_t CPU6502Base::PHY() { stackPush(Y); return 0; }
 uint8_t CPU6502Base::PLX() { X=stackPop(); setFlag(Z,X==0); setFlag(N,X&0x80); return 0; }
 uint8_t CPU6502Base::PLY() { Y=stackPop(); setFlag(Z,Y==0); setFlag(N,Y&0x80); return 0; }
 
+// WDC bit instructions: the bit number is opcode bits 4-6.
+uint8_t CPU6502Base::RMB() { fetch(); busWrite(addrAbs_, fetched_ & ~(1 << ((opcode_ >> 4) & 7))); return 0; }
+uint8_t CPU6502Base::SMB() { fetch(); busWrite(addrAbs_, fetched_ |  (1 << ((opcode_ >> 4) & 7))); return 0; }
+uint8_t CPU6502Base::BBR() { fetch(); const bool set = fetched_ & (1 << ((opcode_ >> 4) & 7)); REL(); return doBranch(!set); }
+uint8_t CPU6502Base::BBS() { fetch(); const bool set = fetched_ & (1 << ((opcode_ >> 4) & 7)); REL(); return doBranch(set); }
+
 // BIT immediate on 65C02 only sets Z — N and V are not affected
 uint8_t CPU6502Base::BIT_IMM() {
     fetch();
@@ -591,6 +686,6 @@ std::string CPU6502Base::stateString() const {
        << (getFlag(B) ? 'B' : 'b') << (getFlag(D) ? 'D' : 'd')
        << (getFlag(I) ? 'I' : 'i') << (getFlag(Z) ? 'Z' : 'z')
        << (getFlag(C) ? 'C' : 'c') << ']';
-    if (bus_) ss << "  " << lookup_[bus_->read(PC)].name;
+    if (bus_) ss << "  " << lookup_[bus_->peek(PC)].name;
     return ss.str();
 }

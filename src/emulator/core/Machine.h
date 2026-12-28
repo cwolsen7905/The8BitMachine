@@ -16,6 +16,11 @@
 #include "emulator/devices/VIC6566.h"
 #include "emulator/devices/AppleIIVideo.h"
 #include "emulator/devices/AppleIIIO.h"
+#include "emulator/devices/AppleIIMemory.h"
+#include "emulator/devices/PETVideo.h"
+#include "emulator/devices/PIA6520.h"
+#include "emulator/devices/VIA6522.h"
+#include "emulator/devices/VIC6560.h"
 #include "emulator/devices/DiskII.h"
 #include "emulator/cpu/CPU6510.h"
 #include "emulator/cpu/CPU8502.h"
@@ -24,50 +29,21 @@
 #include "emulator/devices/EpyxFastLoad.h"
 #include "emulator/devices/Memory.h"
 
+#include "emulator/core/AudioSink.h"
 #include "emulator/core/IKeyMapper.h"
 
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
-
-// ---------------------------------------------------------------------------
-// WarpLoadTrap — single-address IBusDevice registered at the KERNAL ILOAD
-// entry point ($F533).  When active it fires onActivate_ and returns $60
-// (RTS) so the CPU returns from LOAD without touching the IEC bus.
-// When inactive it returns kernalFallback_ (the real ROM byte), making the
-// device transparent to normal KERNAL operation.
-// ---------------------------------------------------------------------------
-class WarpLoadTrap : public IBusDevice {
-public:
-    const char* deviceName() const override { return "Warp Load"; }
-    void        reset()            override {}
-    void        clock()            override {}
-    uint8_t     read(uint16_t)     const override {
-        if (active_) {
-            if (onActivate_) onActivate_();
-            return 0x60;  // RTS
-        }
-        return kernalFallback_;
-    }
-    void write(uint16_t, uint8_t)  override {}
-
-    void setActive(bool a)       { active_ = a; }
-    void setFallback(uint8_t b)  { kernalFallback_ = b; }
-    bool isActive()        const { return active_; }
-
-    mutable std::function<void()> onActivate_;
-
-private:
-    bool    active_          = false;
-    uint8_t kernalFallback_  = 0xFF;
-};
 
 // Active screen framebuffer descriptor — returned by Machine::screenInfo()
 struct ScreenInfo {
     int           width  = 0;
     int           height = 0;
     const uint8_t* pixels = nullptr;   // RGBA, width*height*4 bytes
+    float         aspect = 1.0f;       // width of one pixel relative to its height
 };
 
 // Config save/load result
@@ -76,7 +52,7 @@ struct MachineConfigResult {
     std::string message;
     // Populated on load when a preset was restored; Application should apply these.
     bool        hasPreset          = false;
-    std::string presetType;        // "c64", "spectrum48", "apple2e", …
+    std::string presetType;        // see Machine::buildPreset
     bool        keyMatrixTranspose = false;
     int         cyclesPerFrame     = 0;  // 0 = not stored in file (use caller's default)
 };
@@ -84,7 +60,6 @@ struct MachineConfigResult {
 // ---------------------------------------------------------------------------
 // Machine — owns all emulator components and wires them together.
 //
-// Two CPUs are available: MOS 8502 (NMOS) and WDC 65C02 (CMOS).
 // selectCPU() switches the active CPU; cpu() always returns the active one.
 //
 // Default machine:
@@ -103,7 +78,7 @@ public:
     ICPU& cpu()               { return *activeCpu_; }
     const ICPU& cpu() const   { return *activeCpu_; }
 
-    // Switch active CPU by name ("MOS 8502" or "WDC 65C02").
+    // Switch active CPU by name (ICPU::cpuName()).
     // Returns true if the name matched a known CPU.
     bool selectCPU(const std::string& name);
 
@@ -120,17 +95,35 @@ public:
     AppleIIVideo& appleIIVideo() { return appleIIVideo_; }
     AppleIIIO&    appleIIIO()    { return appleIIIO_;    }
     DiskII&       diskII()       { return diskII_;       }
+    AppleIIMemory& appleIIMemory() { return appleIIMemory_; }
+    VIC6560&      vic20Video()   { return vic6560_;      }
+    PETVideo&     petVideo()     { return petVideo_;     }
+    AudioSink&    audio()        { return audio_;        }
     CPU6510&       cpu6510()       { return cpu6510_; }
     CPUZ80&        cpuZ80()        { return cpuZ80_; }
     C64IOSpace&    c64IOSpace()    { return c64IOSpace_; }
     EpyxFastLoad&  epyxFastLoad()  { return epyxFastLoad_; }
-    WarpLoadTrap&  warpLoadTrap()  { return warpLoadTrap_; }
 
-    // Enable warp load intercept (activates the trap registered in buildC64Preset).
-    // Call after mounting a drive image; disable on eject.
-    void enableWarpLoad();
+    // Warp load: when the CPU reaches the KERNAL's disk-load routine, run the
+    // handler instead. The handler puts the file in RAM and returns true, or
+    // false if there is no such file; the KERNAL then finishes as it would
+    // after a real load. Only works with a stock KERNAL.
+    void enableWarpLoad(std::function<bool()> handler);
     void disableWarpLoad();
-    bool isWarpLoadActive() const { return warpLoadTrap_.isActive(); }
+    bool isWarpLoadActive() const { return warpHandler_ != nullptr; }
+    bool warpLoadSupported() const { return warpKernal_; }
+
+    // Put a Commodore .prg file into memory as LOAD would, and type RUN if it
+    // is a BASIC program. Works on the C64, VIC-20 and PET once BASIC is up.
+    MachineConfigResult injectPrg(const std::vector<uint8_t>& prg);
+
+    // Joystick 1 or 2. Bits: 0 up, 1 down, 2 left, 3 right, 4 fire.
+    void setJoystick(int port, uint8_t bits);
+    int  joystickPorts() const;
+
+    // The preset in use ("" for a custom machine) and its real clock rate.
+    const std::string& presetType() const { return preset_.name; }
+    double clockHz() const { return clockHz_; }
 
     const CIA6526& cia1() const { return cia1_; }
     const VIC6566& vic()  const { return vic_;  }
@@ -144,7 +137,10 @@ public:
     // Lifecycle
     // -----------------------------------------------------------------------
     void reset();
-    void clock();
+
+    // Advance one clock cycle: every chip, then the CPU. Returns false when a
+    // chip had the bus and the CPU was held.
+    bool tick();
 
     // -----------------------------------------------------------------------
     // Keyboard — route SDL key events to the active machine's keyboard hardware.
@@ -159,8 +155,6 @@ public:
     // Wiring
     // -----------------------------------------------------------------------
     void setCharOutCallback(std::function<void(uint8_t)> cb);
-    void setIRQCallback(std::function<void()> cb);
-    void setNMICallback(std::function<void()> cb);
 
     // -----------------------------------------------------------------------
     // Config
@@ -171,32 +165,24 @@ public:
     void resetAddressMap();   // restore default device wiring
     void setRomsWritable(bool writable);
 
-    // Build a Commodore 64 memory map.  Loads kernal, BASIC, and char ROMs
-    // from the given paths.  Switches the CPU to MOS 6510 and wires the I/O
-    // port to the three SwitchableRegions.  Returns an error if any ROM fails.
-    // keyMatrixTranspose: true = MEGA65 OpenROMs (PA=rows/PB=cols),
-    //                    false = standard C64 KERNAL (PA=cols/PB=rows).
-    // The value is stored in the preset and round-tripped through saveConfig/loadConfig.
-    // Build a ZX Spectrum 48K memory map.  Loads the 16 KB ROM from romPath.
-    // Switches the CPU to Zilog Z80, wires the ULA port handlers, and resets.
-    MachineConfigResult buildSpectrumPreset(const std::string& romPath);
-    MachineConfigResult buildAppleIIePreset(const std::string& romPath);
-
-    MachineConfigResult buildC64Preset(const std::string& kernalPath,
-                                       const std::string& basicPath,
-                                       const std::string& charPath,
-                                       bool keyMatrixTranspose = false);
+    // Build one of the bundled machines from its ROM files.
+    //   c64         kernal, basic, char
+    //   vic20       kernal, basic, char
+    //   pet         kernal, basic, edit, char
+    //   spectrum48  rom
+    //   apple2e     rom
+    //   apple2plus  rom
+    // Every ROM is read and checked before the current machine is touched, so
+    // a bad path leaves it running. keyMatrixTranspose is for MEGA65 OpenROMs.
+    using RomPaths = std::unordered_map<std::string, std::string>;
+    MachineConfigResult buildPreset(const std::string& type, const RomPaths& roms,
+                                    bool keyMatrixTranspose = false);
 
     // Dynamic ROM management
     // mountROM loads a file, owns the ROM object, and maps it on the bus.
     // Returns nullptr if the file cannot be opened.
     ROM* mountROM(uint16_t start, uint16_t end,
                   const std::string& label, const std::string& filePath);
-
-    // loadROM loads ROM data into dynamicDevices_ but does NOT register it
-    // on the bus.  Used by presets that add the ROM as a SwitchableRegion
-    // option rather than a direct bus entry.
-    ROM* loadROM(const std::string& label, const std::string& filePath);
 
     // Shared teardown called at the top of every preset builder.
     void clearForPreset();
@@ -256,11 +242,18 @@ private:
     AppleIIVideo appleIIVideo_;
     AppleIIIO    appleIIIO_;
     DiskII       diskII_;
+    AppleIIMemory appleIIMemory_;
+    VIC6560      vic6560_;
+    PETVideo     petVideo_;
+    VIA6522      via1_{"VIA 1"};
+    VIA6522      via2_{"VIA 2"};
+    PIA6520      pia1_{"PIA 1"};
+    PIA6520      pia2_{"PIA 2"};
     C64IOSpace   c64IOSpace_;   // pre-wired to the four fixed chips above
     EpyxFastLoad epyxFastLoad_; // cartridge slot — wired into bus by buildC64Preset
-    WarpLoadTrap warpLoadTrap_; // KERNAL ILOAD intercept — wired into bus by buildC64Preset
 
     CPU6510  cpu6510_;
+    CPU6502  cpu6502_;
     CPU8502  cpu8502_;
     CPU65C02 cpu65c02_;
     CPUZ80   cpuZ80_;
@@ -271,18 +264,42 @@ private:
     ScreenInfo activeScreen_;
 
     void buildDefaultMap();
-    void installULAKeyHandler();
     void installAppleIIKeyHandler();
+    void installC64Keyboard(bool transpose);
+    IBusDevice* ramWindow(uint16_t base);
+    void mapRam(uint16_t start, uint16_t end, const std::string& label);
+    void runWarpLoad();
+
+    // Preset builders. The ROMs have been loaded and size-checked.
+    using LoadedRoms = std::unordered_map<std::string, ROM*>;
+    void buildC64(const LoadedRoms& roms, bool transpose);
+    void buildVic20(const LoadedRoms& roms);
+    void buildPet(const LoadedRoms& roms);
+    void buildSpectrum(const LoadedRoms& roms);
+
+    // Interrupt lines and speaker of the machine in use. IRQ is a level, NMI
+    // an edge.
+    std::function<bool()>  irqLine_;
+    std::function<bool()>  nmiLine_;
+    std::function<float()> speaker_;
+    bool      nmiPrev_   = false;
+    bool      vicActive_ = true;
+    double    clockHz_   = 1'000'000.0;
+    AudioSink audio_;
+
+    std::function<bool()> warpHandler_;
+    bool                  warpKernal_ = false;
+
+    uint8_t matrix_[10] = {};      // VIC-20 / PET keys, active low, by row
+    uint8_t joy_[3]     = {};      // active high; index 1 and 2
 
     std::vector<std::unique_ptr<IBusDevice>> dynamicDevices_;
 
-    // Active preset — populated by buildC64Preset, consumed by saveConfig.
+    // Active preset, consumed by saveConfig.
     struct PresetState {
-        std::string name;           // "c64"
-        std::string kernalPath;
-        std::string basicPath;
-        std::string charPath;
-        bool        keyMatrixTranspose = true;
+        std::string name;
+        RomPaths    roms;
+        bool        keyMatrixTranspose = false;
     };
     bool        hasPreset_ = false;
     PresetState preset_;
