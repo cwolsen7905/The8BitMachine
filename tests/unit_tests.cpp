@@ -140,6 +140,8 @@ static void testC64Memory() {
     CHECK(m->buildPreset("c64", c64Roms()).ok);
     Bus& bus = m->bus();
     CHECK_EQ(bus.read(0xA000), 0xBA);
+    CHECK_EQ(bus.read(0xD011) & 0x10, 0);                    // blank until the KERNAL turns the picture on
+    CHECK(std::make_unique<Machine>()->bus().read(0xD011) & 0x10);   // a custom machine shows one at once
     bus.write(0xA000, 0x11); bus.write(0xE000, 0x22); bus.write(0x8000, 0x33); bus.write(0xF533, 0x44);
     CHECK_EQ(bus.read(0xA000), 0xBA);                        // ROM still showing
     CHECK_EQ(bus.read(0x8000), 0x33);                        // empty cartridge slot is RAM

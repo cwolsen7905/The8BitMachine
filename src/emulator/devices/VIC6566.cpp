@@ -29,14 +29,16 @@ void VIC6566::reset() {
     std::memset(reg_, 0, sizeof(reg_));
     std::memset(colorRAM_, 0x0E, sizeof(colorRAM_));
 
-    // The real chip powers on with every register clear and the KERNAL sets
-    // it up. These defaults give custom machines a usable blue text screen
-    // without a KERNAL.
-    reg_[REG_CR1]   = 0x1B;  // DEN=1, RSEL=1, YSCROLL=3
-    reg_[REG_CR2]   = 0x08;  // CSEL=1
-    reg_[REG_MPTR]  = 0x14;  // screen $0400, characters $1000
-    reg_[REG_BORDC] = 0x0E;
-    reg_[REG_BG0]   = 0x06;
+    // The real chip powers on with every register clear, so the screen stays
+    // blank until the C64's KERNAL sets it up. A custom machine (no character
+    // ROM connected) may have no KERNAL, so it gets a usable blue text screen.
+    if (!charRom_) {
+        reg_[REG_CR1]   = 0x1B;  // DEN=1, RSEL=1, YSCROLL=3
+        reg_[REG_CR2]   = 0x08;  // CSEL=1
+        reg_[REG_MPTR]  = 0x14;  // screen $0400, characters $1000
+        reg_[REG_BORDC] = 0x0E;
+        reg_[REG_BG0]   = 0x06;
+    }
 
     bank_ = 0;
     rasterX_ = rasterY_ = 0;
