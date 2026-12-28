@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "preset_type": "vic20",
+  "name": "VIC-20",
+  "description": "MOS 6502 at 1 MHz · VIC picture and four-voice sound · 5 KB RAM",
+  "cpu": "MOS 6502",
+  "key_matrix_transpose": false,
+  "roms": [
+    {
+      "key": "kernal",
+      "label": "KERNAL",
+      "description": "8 KB KERNAL ROM (901486-06 for NTSC)"
+    },
+    {
+      "key": "basic",
+      "label": "BASIC",
+      "description": "8 KB BASIC ROM (901486-01)"
+    },
+    {
+      "key": "char",
+      "label": "CHAR",
+      "description": "4 KB character ROM (901460)"
+    }
+  ]
+}

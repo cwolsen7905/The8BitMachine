@@ -24,6 +24,7 @@ public:
 
     const std::string& filePath() const { return filePath_; }
     size_t             dataSize() const { return data_.size(); }
+    const std::vector<uint8_t>& data() const { return data_; }
 
     void setWritable(bool w) { writable_ = w; }
     bool isWritable()  const { return writable_; }

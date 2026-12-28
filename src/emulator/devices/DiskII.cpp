@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <fstream>
 #include <imgui.h>
+#include "gui/ui/Widgets.h"
 
 // ---------------------------------------------------------------------------
 void DiskII::reset() {
@@ -182,9 +183,9 @@ void DiskII::encodeTrack(int trackNum, const uint8_t* sectors16) {
         }
 
         // XOR-differential encode: emit GCR62[raw ^ prev]; prev = raw.
-        // Aux bytes written in reverse order, then primary bytes, then checksum.
+        // The boot ROM pairs the first aux nibble on the disk with sector byte 0.
         uint8_t prev = 0;
-        for (int i = 85; i >= 0; i--) {
+        for (int i = 0; i < 86; i++) {
             emit(kGCR62[(aux[i] ^ prev) & 0x3F]);
             prev = aux[i];
         }
@@ -200,8 +201,7 @@ void DiskII::encodeTrack(int trackNum, const uint8_t* sectors16) {
 }
 
 // ---------------------------------------------------------------------------
-void DiskII::drawPanel(const char* title, bool* open) {
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void DiskII::drawPanelContent() {
 
     ImGui::Text("Image  : %s", imagePath_.empty() ? "(none)" : imagePath_.c_str());
     ImGui::Text("Motor  : %s", motorOn_ ? "ON" : "off");
@@ -211,8 +211,6 @@ void DiskII::drawPanel(const char* title, bool* open) {
 
     if (!mountError_.empty()) {
         ImGui::Separator();
-        ImGui::TextColored({1.0f, 0.3f, 0.3f, 1.0f}, "Error: %s", mountError_.c_str());
+        ImGui::TextColored(ui::theme().err, "Error: %s", mountError_.c_str());
     }
-
-    ImGui::End();
 }

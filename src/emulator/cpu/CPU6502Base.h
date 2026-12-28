@@ -51,6 +51,7 @@ public:
     void clock()                   override;
     void irq()                     override;
     void nmi()                     override;
+    void setIRQLine(bool asserted) override { irqLine_ = asserted; }
     bool        complete()    const override;
     uint16_t    getPC()       const override { return PC; }
     std::string stateString() const override;
@@ -84,6 +85,9 @@ protected:
     uint16_t addrRel_  = 0x0000;
     uint8_t  opcode_   = 0x00;
     uint8_t  cycles_   = 0;
+    bool     irqLine_  = false;  // level IRQ input
+    bool     nmiLatch_ = false;  // edge NMI, taken at the next instruction boundary
+    bool     irqMask_  = true;   // I flag as the interrupt poll sees it (CLI/SEI/PLP lag by one)
     bool     nmosBug_  = true;   // true = reproduce NMOS JMP indirect page-wrap bug
 
     // -----------------------------------------------------------------------
@@ -91,6 +95,12 @@ protected:
     // Subclasses call this in their constructor, then patch CMOS entries.
     // -----------------------------------------------------------------------
     void buildNMOSTable();
+
+    // Adds the undocumented NMOS opcodes (LAX, SAX, DCP, ISC, SLO ...) that
+    // real 6502/6510 software relies on. Not present on the 65C02.
+    void addIllegalOpcodes();
+
+    void interrupt(uint16_t vector, uint8_t cycles);
 
     // -----------------------------------------------------------------------
     // Bus / stack helpers
@@ -148,6 +158,17 @@ protected:
     uint8_t XXX();
 
     // -----------------------------------------------------------------------
+    // Undocumented NMOS instructions
+    // -----------------------------------------------------------------------
+    uint8_t SLO(); uint8_t RLA(); uint8_t SRE(); uint8_t RRA();
+    uint8_t SAX(); uint8_t LAX(); uint8_t DCP(); uint8_t ISC();
+    uint8_t ANC(); uint8_t ALR(); uint8_t ARR(); uint8_t XAA();
+    uint8_t LXA(); uint8_t SBX(); uint8_t SHA(); uint8_t SHX();
+    uint8_t SHY(); uint8_t TAS(); uint8_t LAS(); uint8_t JAM();
+    void    adc(uint8_t m);
+    void    sbc(uint8_t m);
+
+    // -----------------------------------------------------------------------
     // 65C02 additional instructions
     // -----------------------------------------------------------------------
     uint8_t BRA();      // branch always
@@ -158,5 +179,7 @@ protected:
     uint8_t DEA();      // decrement A
     uint8_t PHX();      uint8_t PHY();   // push X / Y
     uint8_t PLX();      uint8_t PLY();   // pull X / Y
+    uint8_t RMB(); uint8_t SMB();        // reset / set memory bit (WDC)
+    uint8_t BBR(); uint8_t BBS();        // branch on bit reset / set (WDC)
     uint8_t BIT_IMM();  // BIT immediate (sets Z only, not N/V)
 };

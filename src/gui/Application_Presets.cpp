@@ -1,5 +1,7 @@
 #include "Application.h"
 #include "gui/FileDialog.h"
+#include "gui/RomFinder.h"
+#include "gui/ui/Widgets.h"
 
 #include <nlohmann/json.hpp>
 
@@ -8,77 +10,41 @@
 #include <fstream>
 
 // ---------------------------------------------------------------------------
-// Preset driver table — one entry per preset type.
-// To add a new preset: implement Machine::buildXxxPreset(), then add an
-// entry here.  No other dispatch code needs to change.
+// How each preset looks in the shell. To add a machine: teach
+// Machine::buildPreset about it, add presets/<type>.json, and add a row here
+// and in kBootLooks (Application_Machines.cpp).
 // ---------------------------------------------------------------------------
 
 namespace {
-    const PresetDriver kPresetDrivers[] = {
-        {
-            "c64",
-            /*resetScreenTex=*/false,
-            [](Machine& m, const auto& roms, bool transpose) {
-                return m.buildC64Preset(
-                    roms.count("kernal") ? roms.at("kernal") : "",
-                    roms.count("basic")  ? roms.at("basic")  : "",
-                    roms.count("char")   ? roms.at("char")   : "",
-                    transpose);
-            },
-            {
-                { 0x0314, "IRQ-Vec" },
-                { 0x0316, "NMI-Vec" },
-                { 0x0330, "LOAD-Vec"},
-                { 0xFF81, "CINT"    },
-                { 0xFF84, "IOINIT"  },
-                { 0xFF87, "RAMTAS"  },
-                { 0xFF8A, "RESTOR"  },
-                { 0xFF8D, "VECTOR"  },
-                { 0xFFD2, "CHROUT"  },
-                { 0xFFD5, "LOAD"    },
-                { 0xFFE4, "GETIN"   },
-                { 0xFFFA, "NMI"     },
-                { 0xFFFC, "RESET"   },
-                { 0xFFFE, "IRQ"     },
-                { 0xF533, "ILOAD"   },
-            }
-        },
-        {
-            "spectrum48",
-            /*resetScreenTex=*/true,
-            [](Machine& m, const auto& roms, bool) {
-                return m.buildSpectrumPreset(roms.count("rom") ? roms.at("rom") : "");
-            },
-            {
-                { 0x0000, "RESET"  },
-                { 0x0038, "IRQ"    },
-                { 0x0066, "NMI"    },
-                { 0x4000, "BITMAP" },
-                { 0x5800, "ATTRS"  },
-            }
-        },
-        {
-            "apple2e",
-            /*resetScreenTex=*/true,
-            [](Machine& m, const auto& roms, bool) {
-                return m.buildAppleIIePreset(roms.count("rom") ? roms.at("rom") : "");
-            },
-            {
-                { 0xC000, "KBD"      },
-                { 0xC010, "KBDSTRB"  },
-                { 0xC050, "GRAPHICS" },
-                { 0xC051, "TEXT"     },
-                { 0xC052, "FULLSCR"  },
-                { 0xC053, "MIXED"    },
-                { 0xC054, "PAGE1"    },
-                { 0xC055, "PAGE2"    },
-                { 0xC056, "LORES"    },
-                { 0xC057, "HIRES"    },
-                { 0xFFFA, "NMI"      },
-                { 0xFFFC, "RESET"    },
-                { 0xFFFE, "IRQ"      },
-            }
-        },
+    const PresetLook kPresetLooks[] = {
+        { "c64", ui::Accent::C64, {
+            { 0x0314, "IRQ-Vec" }, { 0x0316, "BRK-Vec" }, { 0x0318, "NMI-Vec" }, { 0x0330, "LOAD-Vec" },
+            { 0xF4A5, "ILOAD" }, { 0xFF81, "CINT" }, { 0xFF84, "IOINIT" }, { 0xFF87, "RAMTAS" },
+            { 0xFF8A, "RESTOR" }, { 0xFF8D, "VECTOR" }, { 0xFFD2, "CHROUT" }, { 0xFFD5, "LOAD" },
+            { 0xFFE4, "GETIN" }, { 0xFFFA, "NMI" }, { 0xFFFC, "RESET" }, { 0xFFFE, "IRQ" } } },
+        { "vic20", ui::Accent::Vic20, {
+            { 0x0314, "IRQ-Vec" }, { 0x0318, "NMI-Vec" }, { 0x9000, "VIC" }, { 0x9110, "VIA1" },
+            { 0x9120, "VIA2" }, { 0xFFD2, "CHROUT" }, { 0xFFD5, "LOAD" }, { 0xFFE4, "GETIN" },
+            { 0xFFFA, "NMI" }, { 0xFFFC, "RESET" }, { 0xFFFE, "IRQ" } } },
+        { "pet", ui::Accent::Pet, {
+            { 0x0090, "IRQ-Vec" }, { 0x8000, "SCREEN" }, { 0xE810, "PIA1" }, { 0xE820, "PIA2" },
+            { 0xE840, "VIA" }, { 0xFFD2, "CHROUT" }, { 0xFFD5, "LOAD" }, { 0xFFE4, "GETIN" },
+            { 0xFFFA, "NMI" }, { 0xFFFC, "RESET" }, { 0xFFFE, "IRQ" } } },
+        { "spectrum48", ui::Accent::Spectrum, {
+            { 0x0000, "RESET" }, { 0x0010, "PRINT-A" }, { 0x0038, "IRQ" }, { 0x0066, "NMI" },
+            { 0x4000, "BITMAP" }, { 0x5800, "ATTRS" } } },
+        { "apple2e",    ui::Accent::AppleII,     {
+            { 0xC000, "KBD" }, { 0xC010, "KBDSTRB" }, { 0xC030, "SPKR" }, { 0xC050, "GRAPHICS" },
+            { 0xC051, "TEXT" }, { 0xC052, "FULLSCR" }, { 0xC053, "MIXED" }, { 0xC054, "PAGE1" },
+            { 0xC055, "PAGE2" }, { 0xC056, "LORES" }, { 0xC057, "HIRES" }, { 0xC600, "BOOT6" },
+            { 0xFC58, "HOME" }, { 0xFD0C, "RDKEY" }, { 0xFDED, "COUT" },
+            { 0xFFFA, "NMI" }, { 0xFFFC, "RESET" }, { 0xFFFE, "IRQ" } } },
+        { "apple2plus", ui::Accent::AppleIIPlus, {
+            { 0xC000, "KBD" }, { 0xC010, "KBDSTRB" }, { 0xC030, "SPKR" }, { 0xC050, "GRAPHICS" },
+            { 0xC051, "TEXT" }, { 0xC052, "FULLSCR" }, { 0xC053, "MIXED" }, { 0xC054, "PAGE1" },
+            { 0xC055, "PAGE2" }, { 0xC056, "LORES" }, { 0xC057, "HIRES" }, { 0xC600, "BOOT6" },
+            { 0xFC58, "HOME" }, { 0xFD0C, "RDKEY" }, { 0xFDED, "COUT" },
+            { 0xFFFA, "NMI" }, { 0xFFFC, "RESET" }, { 0xFFFE, "IRQ" } } },
     };
 } // namespace
 
@@ -112,7 +78,6 @@ void Application::scanPresets() {
         info.description       = root.value("description", "");
         info.presetType        = root.value("preset_type", "");
         info.cpu               = root.value("cpu", "");
-        info.cyclesPerFrame    = root.value("cycles_per_frame", 0);
         info.keyMatrixTranspose = root.value("key_matrix_transpose", false);
 
         if (root.contains("roms") && root["roms"].is_array()) {
@@ -161,7 +126,7 @@ void Application::drawPresetDialog() {
     // ROM browse rows — one per entry in preset.roms
     bool allReady = true;
     for (const auto& rom : preset.roms) {
-        std::string& path = presetRomPaths_[rom.key];
+        std::string& path = romPathsByPreset_[preset.presetType][rom.key];
         if (path.empty()) allReady = false;
 
         ImGui::TextUnformatted(rom.label.c_str());
@@ -204,94 +169,106 @@ void Application::drawPresetDialog() {
     ImGui::Spacing();
 
     if (!allReady) ImGui::BeginDisabled();
-    const std::string btnLabel = "Build " + preset.name;
+    const std::string btnLabel = "Power On";
     if (ImGui::Button(btnLabel.c_str(), { 180.0f, 0.0f }))
-        buildActivePreset();
+        if (buildActivePreset()) emulatorRun();
     if (!allReady) ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Find in a Folder...")) findRoms();
 
     if (!presetMsg_.empty()) {
-        ImGui::SameLine();
-        const bool isErr = presetMsg_.find("[Config]") == std::string::npos ||
-                           presetMsg_.find("Error") != std::string::npos;
-        if (isErr)
-            ImGui::TextColored({ 1.0f, 0.4f, 0.4f, 1.0f }, "%s", presetMsg_.c_str());
-        else
-            ImGui::TextColored({ 0.4f, 1.0f, 0.4f, 1.0f }, "%s", presetMsg_.c_str());
+        ui::StatusText(presetMsg_, presetError_);
     }
 
     ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
-// buildActivePreset — dispatches to the right C++ builder via kPresetDrivers
+// buildActivePreset — power up the machine chosen on the Machines screen
 // ---------------------------------------------------------------------------
 
-void Application::buildActivePreset() {
-    if (activePresetIdx_ < 0 || activePresetIdx_ >= (int)presets_.size()) return;
+bool Application::buildActivePreset() {
+    if (activePresetIdx_ < 0 || activePresetIdx_ >= (int)presets_.size()) return false;
     const PresetInfo& preset = presets_[activePresetIdx_];
 
-    const PresetDriver* driver = nullptr;
-    for (const auto& d : kPresetDrivers)
-        if (d.presetType == preset.presetType) { driver = &d; break; }
+    const MachineConfigResult result = machine_.buildPreset(
+        preset.presetType, romPathsByPreset_[preset.presetType], keyMatrixTranspose_);
+    presetMsg_   = result.message;
+    presetError_ = !result.ok;
+    if (!result.ok) return false;
 
-    if (!driver) {
-        presetMsg_ = "[Preset] Unknown preset type: " + preset.presetType;
-        return;
-    }
+    cyclesPerFrame_  = normalCyclesPerFrame();
+    cycleCount_      = 0;
+    emulatorRunning_ = false;
+    allowRomEdit_    = false;
+    rewirePeripherals(preset.presetType);
+    drive1541_.reset();
 
-    if (driver->resetScreenTex)
-        screenTexW_ = screenTexH_ = 0;
-
-    MachineConfigResult result = driver->build(machine_, presetRomPaths_, keyMatrixTranspose_);
-
-    presetMsg_ = result.message;
-    if (result.ok) {
-        cyclesPerFrame_  = preset.cyclesPerFrame > 0 ? preset.cyclesPerFrame : 16'667;
-        cycleCount_      = 0;
-        emulatorRunning_ = false;
-        disasmLabels_.clear();
-        disasmLabels_[Bus::CHAR_OUT_ADDR] = "CHAR_OUT";
-        for (const auto& [addr, label] : driver->disasmLabels)
-            disasmLabels_[addr] = label;
-        allowRomEdit_   = false;
-        memColorsDirty_ = true;
-
-        rewirePeripherals(preset.presetType);
-
-        termPrint(result.message);
-        termPrint(machine_.cpu().stateString());
-        showPresetDialog_ = false;
-    }
+    termPrint(result.message);
+    termPrint(machine_.cpu().stateString());
+    showPresetDialog_ = false;
+    showMachines_     = false;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
-// rewirePeripherals — connects peripheral devices to the machine for a given
-// preset type.  Called after both UI-driven preset loads and session restores.
+// findRoms — let the user point at a folder and fill in every ROM we recognise
+// ---------------------------------------------------------------------------
+
+void Application::findRoms() {
+    const std::string folder = FileDialog::openFolder();
+    if (folder.empty()) return;
+    const auto r = romfinder::scan(folder);
+
+    std::string names;
+    for (const auto& p : presets_) {
+        const auto it = r.sets.find(p.presetType);
+        if (it == r.sets.end()) continue;
+        romPathsByPreset_[p.presetType] = it->second;
+        names += (names.empty() ? "" : ", ") + p.name;
+    }
+    romScanMsg_ = names.empty()
+        ? "No complete ROM sets found there. ROMs are recognised by content, so renamed files are fine, but unusual versions have to be picked by hand."
+        : "Found ROMs for " + names + ".";
+    if (r.stoppedEarly) romScanMsg_ += " The folder is large, so the search stopped early; try a smaller one if something is missing.";
+    termPrint("[ROMs] " + romScanMsg_);
+}
+
+// ---------------------------------------------------------------------------
+// rewirePeripherals — match the shell and the external devices to the machine.
+// Called after a preset is built, a config is loaded or a session restored.
 // ---------------------------------------------------------------------------
 
 void Application::rewirePeripherals(const std::string& presetType) {
     peripherals_.clear();
-    peripheralPanelVisible_.clear();
+    pendingProgram_.clear();
+    activePresetType_ = presetType;
+    activeMachineName_.clear();
+    for (const auto& pi : presets_)
+        if (pi.presetType == presetType) { activeMachineName_ = pi.name; break; }
 
-    if (presetType == "apple2e") {
-        peripherals_.push_back(&machine_.diskII());
-        peripheralPanelVisible_[&machine_.diskII()] = false;
+    ui::Accent accent = ui::Accent::Custom;
+    disasmLabels_.clear();
+    if (presetType.empty()) disasmLabels_[Bus::CHAR_OUT_ADDR] = "CHAR_OUT";
+    for (const auto& look : kPresetLooks) {
+        if (look.presetType != presetType) continue;
+        accent        = look.accent;
+        disasmLabels_ = look.disasmLabels;
     }
+    ui::setAccent(accent);
+    memColorsDirty_ = true;
+    joyPort_ = std::min(joyPort_, machine_.joystickPorts());
+    joySent_ = joyKeys_ = 0;
+
+    if (presetType == "apple2e" || presetType == "apple2plus")
+        peripherals_.push_back(&machine_.diskII());
 
     if (presetType == "c64") {
         machine_.cia1().enableJoystickPorts();
         machine_.cia2().connectIEC(&drive1541_);
         peripherals_.push_back(&drive1541_);
-        peripheralPanelVisible_[&drive1541_] = false;
-
-        drive1541_.onWarpToggle = [this](bool enabled) {
-            if (!drive1541_.mountedImage().empty()) {
-                if (enabled) machine_.enableWarpLoad();
-                else         machine_.disableWarpLoad();
-            }
-        };
-
         peripherals_.push_back(&machine_.epyxFastLoad());
-        peripheralPanelVisible_[&machine_.epyxFastLoad()] = false;
+        drive1541_.onWarpToggle = [this](bool) { armWarpLoad(); };
     }
+    armWarpLoad();
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // IPeripheral — implemented by any external device the user can attach media
@@ -26,4 +27,15 @@ public:
 
     // Last error from mount(), cleared on the next mount() call.
     virtual const std::string& mountError() const = 0;
+
+    // File extensions (lower-case, no dot) this device accepts in mount().
+    // Used for the file-dialog filter and to route dropped files.
+    virtual std::vector<std::string> mediaExtensions() const = 0;
+
+    // Short description of the media slot, e.g. "Disk drive", "Cartridge".
+    virtual const char* mediaKind() const = 0;
+
+    // True while the device is doing work (motor spinning, bus transfer).
+    // Drives the activity light on the Desk. Default: never busy.
+    virtual bool activity() const { return false; }
 };

@@ -1,0 +1,16 @@
+# Builds the app on Linux and runs the tests, on merge requests and on dev and
+# main. Releases for all three systems are built by .github/workflows/release.yml.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+
+build-and-test:
+  image: debian:trixie-slim
+  tags: [k8s]
+  script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends build-essential ca-certificates cmake git libgl-dev libgtk-3-dev libsdl2-dev libsdl2-image-dev ninja-build pkg-config >/dev/null
+    - cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DT8BM_BUILD_TESTS=ON
+    - cmake --build build --parallel 4
+    - ctest --test-dir build --output-on-failure

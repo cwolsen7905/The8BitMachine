@@ -1,5 +1,6 @@
 #include "emulator/devices/SID6581.h"
 #include <imgui.h>
+#include "gui/ui/Widgets.h"
 #include <algorithm>
 #include <cstring>
 #include <cmath>
@@ -99,15 +100,7 @@ float SID6581::dampingForRes(uint8_t res) {
 void SID6581::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::memset(regs_, 0, sizeof(regs_));
-    for (auto& v : osc_) {
-        v.phase    = 0;
-        v.lfsr     = kLfsrReset;
-        v.envLevel = 0.0f;
-        v.envStage = ENV_OFF;
-        v.prevGate = false;
-    }
-    filterLP_ = 0.0f;
-    filterBP_ = 0.0f;
+    resetVoices_.store(true);     // the audio thread owns the voices; it clears them
     osc3Out_.store(0);
     env3Out_.store(0);
 }
@@ -247,6 +240,17 @@ void SID6581::generateSamples(float* out, int frames, float sampleRate) {
         muted[1] = mutedVoice_[1];
         muted[2] = mutedVoice_[2];
         model    = model_;
+        if (resetVoices_.exchange(false)) {
+            for (auto& v : osc_) {
+                v.phase    = 0;
+                v.lfsr     = kLfsrReset;
+                v.envLevel = 0.0f;
+                v.envStage = ENV_OFF;
+                v.prevGate = false;
+            }
+            filterLP_ = 0.0f;
+            filterBP_ = 0.0f;
+        }
     }
 
     // --- Global registers ---
@@ -358,9 +362,7 @@ void SID6581::generateSamples(float* out, int frames, float sampleRate) {
 // ImGui panel
 // ---------------------------------------------------------------------------
 
-void SID6581::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 380.0f, 380.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void SID6581::drawPanelContent() {
 
     uint8_t r[NUM_REGS];
     { std::lock_guard<std::mutex> lock(mutex_); std::memcpy(r, regs_, NUM_REGS); }
@@ -383,7 +385,7 @@ void SID6581::drawPanel(const char* title, bool* open) {
         { // Mute toggle
             bool m;
             { std::lock_guard<std::mutex> lock(mutex_); m = mutedVoice_[v]; }
-            if (m) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.15f, 0.15f, 1.0f));
+            if (m) ImGui::PushStyleColor(ImGuiCol_Button, ui::theme().tintErr);
             if (ImGui::SmallButton(m ? "Unmute" : "Mute")) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 mutedVoice_[v] = !mutedVoice_[v];
@@ -416,14 +418,10 @@ void SID6581::drawPanel(const char* title, bool* open) {
         ImGui::Text("A=%X D=%X S=%X R=%X",
             (ad >> 4) & 0xF, ad & 0xF, (sr >> 4) & 0xF, sr & 0xF);
         ImGui::SameLine(120);
-        if (ctrl & 0x01) ImGui::TextColored({0.2f,1,0.3f,1}, "GATE ");
-        else             ImGui::TextDisabled("GATE ");
-        ImGui::SameLine();
-        if (ctrl & 0x02) ImGui::TextColored({1,0.8f,0.2f,1}, "SYNC ");
-        else             ImGui::TextDisabled("SYNC ");
-        ImGui::SameLine();
-        if (ctrl & 0x04) ImGui::TextColored({1,0.8f,0.2f,1}, "RING");
-        else             ImGui::TextDisabled("RING");
+        ui::FlagBit("GATE", ctrl & 0x01);
+        ui::ModeBit("SYNC", ctrl & 0x02);
+        ui::ModeBit("RING", ctrl & 0x04);
+        ImGui::NewLine();
         ImGui::PopID();
     }
 
@@ -447,16 +445,13 @@ void SID6581::drawPanel(const char* title, bool* open) {
             (unsigned)res, 1.0f / dampingForRes(res), (unsigned)vol);
         ImGui::Text("Mode  ");
         ImGui::SameLine();
-        if (fm & 0x1) ImGui::TextColored({0.4f,0.8f,1,1}, "LP "); else ImGui::TextDisabled("LP ");
-        ImGui::SameLine();
-        if (fm & 0x2) ImGui::TextColored({0.4f,0.8f,1,1}, "BP "); else ImGui::TextDisabled("BP ");
-        ImGui::SameLine();
-        if (fm & 0x4) ImGui::TextColored({0.4f,0.8f,1,1}, "HP");  else ImGui::TextDisabled("HP");
+        ui::FlagBit("LP", fm & 0x1);
+        ui::FlagBit("BP", fm & 0x2);
+        ui::FlagBit("HP", fm & 0x4);
+        ImGui::NewLine();
         ImGui::Text("Route V1:%s V2:%s V3:%s",
             (r[REG_RES_FILT] & 0x01) ? "Y" : "N",
             (r[REG_RES_FILT] & 0x02) ? "Y" : "N",
             (r[REG_RES_FILT] & 0x04) ? "Y" : "N");
     }
-
-    ImGui::End();
 }

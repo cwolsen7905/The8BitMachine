@@ -19,6 +19,23 @@ CPU65C02::CPU65C02() {
 
     // clang-format off
 
+    // Every opcode the 65C02 leaves undefined is a NOP of a fixed length.
+    for (int hi = 0; hi < 0x100; hi += 0x10) {
+        lookup_[hi | 0x03] = {"NOP", &CPU65C02::NOP, &CPU65C02::IMP, 1};
+        lookup_[hi | 0x0B] = {"NOP", &CPU65C02::NOP, &CPU65C02::IMP, 1};
+        lookup_[hi | 0x07] = hi < 0x80
+            ? Instruction{"RMB", &CPU65C02::RMB, &CPU65C02::ZP0, 5}
+            : Instruction{"SMB", &CPU65C02::SMB, &CPU65C02::ZP0, 5};
+        lookup_[hi | 0x0F] = hi < 0x80
+            ? Instruction{"BBR", &CPU65C02::BBR, &CPU65C02::ZP0, 5}
+            : Instruction{"BBS", &CPU65C02::BBS, &CPU65C02::ZP0, 5};
+    }
+    for (int op : {0x02, 0x22, 0x42, 0x62, 0x82, 0xC2, 0xE2})
+        lookup_[op] = {"NOP", &CPU65C02::NOP, &CPU65C02::IMM, 2};
+    lookup_[0xEB] = {"NOP", &CPU65C02::NOP, &CPU65C02::IMP, 1};
+    lookup_[0x5C] = {"NOP", &CPU65C02::NOP, &CPU65C02::ABS, 8};
+    lookup_[0x6C] = {"JMP", &CPU65C02::JMP, &CPU65C02::IND, 6};
+
     // $04  TSB zp
     lookup_[0x04] = {"TSB", &CPU65C02::TSB, &CPU65C02::ZP0, 5};
     // $0C  TSB abs

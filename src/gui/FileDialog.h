@@ -16,6 +16,9 @@ public:
     static std::string openFile(const char*                     title,
                                 const std::vector<std::string>& filters = {});
 
+    // Show a choose-folder dialog. Returns "" if cancelled.
+    static std::string openFolder();
+
     // Show a save-file dialog.
     // `defaultName` — suggested filename (no path).
     // Returns the chosen absolute path, or "" if cancelled.

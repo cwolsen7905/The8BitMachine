@@ -41,10 +41,25 @@ public:
     std::string statusLine() const override;
 
     // IHasPanel
-    void        drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
-    // Callback fired when an unmasked interrupt fires.
-    std::function<void()> onIRQ;
+    uint8_t     peek (uint16_t offset) const override;
+
+    // Interrupt output (level): stays asserted until ICR is read. CIA1 drives
+    // the CPU's IRQ line, CIA2 its NMI line.
+    bool irqAsserted() const { return (icrFlags_ & ICR_IR) != 0; }
+
+    // Pins as the outside world sees them: outputs follow the latch, inputs
+    // float high.
+    uint8_t portAPins() const { return static_cast<uint8_t>(pra_ | ~ddra_); }
+
+    // Joysticks, active low: bits 0-4 = up, down, left, right, fire.
+    // Port A is C64 joystick port 2, port B is port 1.
+    void setJoystickA(uint8_t bits) { joystickA_ = bits; }
+    void setJoystickB(uint8_t bits) { joystickB_ = bits; }
+
+    // Called when port A's output changes (the C64 picks the VIC bank here).
+    std::function<void(uint8_t pins)> onPortA;
 
     // -----------------------------------------------------------------------
     // IEC serial bus — connect peripherals (e.g. 1541) before running.
@@ -232,6 +247,8 @@ private:
     }
 
     void notifyIEC();
+    void raise(uint8_t source);
+    uint8_t readPRB() const;
 
     void timerAUnderflow();
     void timerBUnderflow();

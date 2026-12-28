@@ -34,6 +34,7 @@ public:
     void clock()                   override;
     void irq()                     override;
     void nmi()                     override;
+    void setIRQLine(bool asserted) override { irqLine_ = asserted; }
     bool        complete()    const override { return cycles_ == 0; }
     uint16_t    getPC()       const override { return PC; }
     std::string stateString() const override;

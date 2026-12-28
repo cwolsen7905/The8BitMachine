@@ -6,7 +6,7 @@ SwitchableRegion::SwitchableRegion(std::string label)
 {}
 
 void SwitchableRegion::addOption(IBusDevice* device, const std::string& optionLabel) {
-    options_.push_back({ device, optionLabel });
+    options_.push_back({ device, optionLabel, nullptr });
 }
 
 void SwitchableRegion::select(uint8_t index) {
@@ -25,9 +25,16 @@ uint8_t SwitchableRegion::read(uint16_t offset) const {
     return options_[active_].device->read(offset);
 }
 
+uint8_t SwitchableRegion::peek(uint16_t offset) const {
+    if (options_.empty() || !options_[active_].device) return 0xFF;
+    return options_[active_].device->peek(offset);
+}
+
 void SwitchableRegion::write(uint16_t offset, uint8_t value) {
-    if (options_.empty() || !options_[active_].device) return;
-    options_[active_].device->write(offset, value);
+    if (options_.empty()) return;
+    const Option& opt = options_[active_];
+    if (IBusDevice* dev = opt.writeTo ? opt.writeTo : opt.device)
+        dev->write(offset, value);
 }
 
 std::string SwitchableRegion::statusLine() const {

@@ -37,6 +37,11 @@ uint8_t EpyxFastLoad::read(uint16_t offset) const {
     return ram_ ? ram_->read(static_cast<uint16_t>(0x8000 + offset)) : 0xFF;
 }
 
+uint8_t EpyxFastLoad::peek(uint16_t offset) const {
+    if (romEnabled_ && !rom_.empty()) return rom_[offset & 0x1FFF];
+    return ram_ ? ram_->read(static_cast<uint16_t>(0x8000 + offset)) : 0xFF;
+}
+
 // ---------------------------------------------------------------------------
 // IO1 / IO2 (called by C64IOSpace)
 // ---------------------------------------------------------------------------
@@ -88,9 +93,7 @@ void EpyxFastLoad::eject() {
 // IHasPanel
 // ---------------------------------------------------------------------------
 
-void EpyxFastLoad::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 320.f, 160.f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void EpyxFastLoad::drawPanelContent() {
 
     ImGui::TextUnformatted("Epyx FastLoad Cartridge");
     ImGui::Separator();
@@ -104,6 +107,4 @@ void EpyxFastLoad::drawPanel(const char* title, bool* open) {
         if (romEnabled_)
             ImGui::Text("Timeout : %d cycles", cyclesUntilDisable_);
     }
-
-    ImGui::End();
 }
