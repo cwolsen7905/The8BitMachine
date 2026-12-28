@@ -171,6 +171,7 @@ private:
     std::atomic<uint8_t> osc3Out_{0};
     std::atomic<uint8_t> env3Out_{0};
 
+    std::atomic<bool> resetVoices_{true};   // set by reset(), done by generateSamples()
     mutable std::mutex mutex_;  // protects regs_[], mutedVoice_[] and model_
     bool mutedVoice_[3] = {};
 

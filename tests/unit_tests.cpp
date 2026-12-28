@@ -411,6 +411,44 @@ static void testSwitching() {
     CHECK(r.ok); CHECK(r.presetType == "spectrum48"); CHECK_EQ(r.cyclesPerFrame, 58333);
 }
 
+static void removeEntry(Machine& m, uint16_t start) {
+    for (size_t i = 0; i < m.bus().devices().size(); ++i)
+        if (m.bus().devices()[i].start == start && m.bus().devices()[i].end != 0xFFFF) { m.unmountAt(i); return; }
+    CHECK(!"no such entry");
+}
+
+static void testRemovingParts() {
+    // Remove the VIC while it holds the CPU, with its interrupt on.
+    auto m = std::make_unique<Machine>();
+    m->bus().write(0xD011, 0x1B); m->bus().write(0xD012, 0x00); m->bus().write(0xD01A, 0x01);
+    run(*m, 20000);                                          // past the raster line set above
+    bool held = false;
+    for (int i = 0; i < 40000 && !held; ++i) held = !m->tick();
+    CHECK(held);
+    CHECK(m->vic().irqAsserted());
+    removeEntry(*m, 0xD000);
+    CHECK(m->tick());
+    CHECK(!m->vic().irqAsserted());
+
+    // Banked regions of a preset are still referenced by the CPU's port.
+    CHECK(m->buildPreset("c64", c64Roms()).ok);
+    removeEntry(*m, 0xA000);
+    m->bus().write(0x0001, 0x30); m->bus().write(0x0001, 0x37);
+    m->reset(); run(*m, 5000);
+}
+
+static void testBadConfigs() {
+    const char* bad[] = { "[]", "5", "{", "{}", R"({"preset":5})", R"({"sid_model":8580,"devices":[]})", R"({"devices":[5]})",
+        R"({"devices":[{"id":"ram","start":"zz","end":"FFFF"}]})", R"({"preset":"c64","preset_config":[]})", R"({"preset":"nope"})" };
+    for (const char* text : bad) {
+        const std::string j(text);
+        auto m = std::make_unique<Machine>();
+        CHECK(!m->loadConfig(romFile("bad.json", Bytes(j.begin(), j.end()))).ok);
+        CHECK(!m->bus().devices().empty());
+        run(*m, 100);
+    }
+}
+
 int main() {
     g_dir = fs::temp_directory_path() / "t8bm_unit_tests";
     fs::create_directories(g_dir);
@@ -418,7 +456,8 @@ int main() {
         { "interrupts", testInterrupts }, { "undocumented opcodes", testUndocumentedOpcodes },
         { "bus", testBus }, { "C64 memory", testC64Memory }, { "CIA", testCia }, { "VIC-II", testVicII },
         { "keyboard", testKeyboard }, { "VIA", testVia }, { "Apple II", testApple }, { "Disk II", testDiskII },
-        { "switching machines", testSwitching } };
+        { "switching machines", testSwitching },
+        { "removing parts", testRemovingParts }, { "bad configs", testBadConfigs } };
     for (auto& t : tests) {
         const int before = g_failed;
         t.fn();

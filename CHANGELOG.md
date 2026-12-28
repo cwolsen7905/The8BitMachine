@@ -51,6 +51,9 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 - **Interrupts**: IRQ is now a level and NMI an edge, as on the real chips
 - **Apple: no disk could load**, because of errors in the disk encoding table
 - **Spectrum** ran at the wrong speed
+- **Designer: removing a chip could freeze or crash the app** when the chip was holding the CPU or another part still used it
+- **A damaged config or session file ended the app**; it now reports the problem
+- **Windows: too much memory on the stack at launch**
 - **macOS: the app needed Homebrew's SDL to start.** It now carries its own libraries
 - Dashes, arrows and markers that showed as `?`; text touching the edges of Command Center panes; the register strip showing 6502 registers for a Z80
 

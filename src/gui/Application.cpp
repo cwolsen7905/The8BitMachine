@@ -232,7 +232,10 @@ bool Application::init() {
                 applySavedSpeed(result);
                 cycleCount_ = 0;
             }
-            loadUIState(sessionPath);
+            try { loadUIState(sessionPath); }
+            catch (const std::exception& e) {      // a damaged file must not stop the app
+                termPrint(std::string("[Session] Some settings were not restored: ") + e.what());
+            }
         }
     }
 
@@ -832,7 +835,8 @@ void Application::drawModals() {
 void Application::emulatorStep() {
     emulatorRunning_ = false;
     ICPU& cpu = machine_.cpu();
-    while (!stepMachine() || !cpu.complete()) {}
+    // No instruction, even with the video chip holding the CPU, takes this long.
+    for (int i = 0; i < 100'000 && (!stepMachine() || !cpu.complete()); ++i) {}
     termPrint(cpu.stateString());
 }
 

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -65,7 +66,7 @@ Result scan(const std::string& folder) {
     const auto deadline = Clock::now() + std::chrono::seconds(4);
 
     std::error_code ec;
-    fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+    fs::recursive_directory_iterator it(fs::u8path(folder), fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         if (Clock::now() > deadline) { result.stoppedEarly = true; break; }
         std::error_code fe;
@@ -74,7 +75,8 @@ Result scan(const std::string& folder) {
         std::ifstream f(it->path(), std::ios::binary);
         const std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), {});
         ++result.filesChecked;
-        found.try_emplace(crc32(data), it->path().string());
+        // Windows throws for a name its code page can't express: skip that file.
+        try { found.try_emplace(crc32(data), it->path().string()); } catch (const std::exception&) {}
     }
 
     for (const auto& set : knownSets()) {

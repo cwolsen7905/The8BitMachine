@@ -272,6 +272,7 @@ private:
 
     // Preset builders. The ROMs have been loaded and size-checked.
     using LoadedRoms = std::unordered_map<std::string, ROM*>;
+    MachineConfigResult loadConfigFile(const std::string& path);
     void buildC64(const LoadedRoms& roms, bool transpose);
     void buildVic20(const LoadedRoms& roms);
     void buildPet(const LoadedRoms& roms);

@@ -667,8 +667,15 @@ void Machine::unmountAt(size_t busIndex) {
     if (!stillMapped) {
         auto it = std::find_if(dynamicDevices_.begin(), dynamicDevices_.end(),
             [dev](const auto& p) { return p.get() == dev; });
-        if (it != dynamicDevices_.end())
-            dynamicDevices_.erase(it);
+        if (it != dynamicDevices_.end()) {
+            // A preset's chips keep pointers to its ROMs and banked regions,
+            // so there the object stays until the machine is rebuilt.
+            if (!hasPreset_) dynamicDevices_.erase(it);
+        } else {
+            // A built-in chip is no longer clocked once removed. Reset it, or
+            // an interrupt or a held CPU would stay that way for ever.
+            dev->reset();
+        }
 
         // Also remove from fixed-device panel list so it doesn't appear
         // as a "contained device" after being explicitly removed.
@@ -926,6 +933,16 @@ MachineConfigResult Machine::saveConfig(const std::string& path, int cyclesPerFr
 // ---------------------------------------------------------------------------
 
 MachineConfigResult Machine::loadConfig(const std::string& path) {
+    // A file can be valid JSON and still hold the wrong kind of value anywhere.
+    try {
+        return loadConfigFile(path);
+    } catch (const std::exception& e) {
+        if (!hasPreset_) resetAddressMap();      // may have stopped half way
+        return { false, "[Config] Error in " + path + ": " + e.what() };
+    }
+}
+
+MachineConfigResult Machine::loadConfigFile(const std::string& path) {
     using json = nlohmann::json;
 
     std::ifstream f(path);

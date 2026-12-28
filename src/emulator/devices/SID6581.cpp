@@ -100,15 +100,7 @@ float SID6581::dampingForRes(uint8_t res) {
 void SID6581::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::memset(regs_, 0, sizeof(regs_));
-    for (auto& v : osc_) {
-        v.phase    = 0;
-        v.lfsr     = kLfsrReset;
-        v.envLevel = 0.0f;
-        v.envStage = ENV_OFF;
-        v.prevGate = false;
-    }
-    filterLP_ = 0.0f;
-    filterBP_ = 0.0f;
+    resetVoices_.store(true);     // the audio thread owns the voices; it clears them
     osc3Out_.store(0);
     env3Out_.store(0);
 }
@@ -248,6 +240,17 @@ void SID6581::generateSamples(float* out, int frames, float sampleRate) {
         muted[1] = mutedVoice_[1];
         muted[2] = mutedVoice_[2];
         model    = model_;
+        if (resetVoices_.exchange(false)) {
+            for (auto& v : osc_) {
+                v.phase    = 0;
+                v.lfsr     = kLfsrReset;
+                v.envLevel = 0.0f;
+                v.envStage = ENV_OFF;
+                v.prevGate = false;
+            }
+            filterLP_ = 0.0f;
+            filterBP_ = 0.0f;
+        }
     }
 
     // --- Global registers ---
