@@ -190,7 +190,7 @@ static void testVicII() {
     Bus& bus = m->bus();
     const int X0 = VIC6566::BORDER_X, Y0 = VIC6566::BORDER_Y;
     constexpr uint32_t kBlack = 0x000000, kWhite = 0xFFFFFF, kRed = 0x883932, kGreen = 0x55A049;
-    bus.write(0xD020, 0); bus.write(0xD021, 0); bus.write(0xD011, 0x1B); bus.write(0xD018, 0x14);
+    bus.write(0xD020, 0); bus.write(0xD021, 0); bus.write(0xD011, 0x1B); bus.write(0xD016, 0x08); bus.write(0xD018, 0x14);
     bus.write(0x0400, 1); bus.write(0xD800, 1);              // solid block, top left, white
     run(*m, 40000);
     CHECK_EQ(pixel(*m, X0, Y0), kWhite);                     // the first cell starts exactly at
