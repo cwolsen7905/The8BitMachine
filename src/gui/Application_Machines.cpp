@@ -15,7 +15,7 @@
 namespace {
 
 constexpr float kCardW     = 250.0f;
-constexpr float kCardH     = 300.0f;
+constexpr float kCardH     = 312.0f;
 constexpr float kCardGap   = 16.0f;
 constexpr float kThumbH    = 112.0f;
 
@@ -24,9 +24,12 @@ constexpr float kThumbH    = 112.0f;
 // framebuffer instead.
 struct BootLook { const char* type; ImU32 bg; ImU32 border; ImU32 fg; const char* text; };
 const BootLook kBootLooks[] = {
-    { "c64",        IM_COL32(0x00,0x00,0xAA,255), IM_COL32(0x00,0x88,0xFF,255), IM_COL32(0x00,0x88,0xFF,255), "READY." },
+    { "c64",        IM_COL32(0x40,0x31,0x8D,255), IM_COL32(0x78,0x69,0xC4,255), IM_COL32(0x9F,0x90,0xE6,255), "38911 BASIC BYTES FREE" },
+    { "vic20",      IM_COL32(0xFF,0xFF,0xFF,255), IM_COL32(0x4D,0xF0,0xFF,255), IM_COL32(0x1A,0x34,0xFF,255), "3583 BYTES FREE" },
+    { "pet",        IM_COL32(0x04,0x10,0x08,255), IM_COL32(0x04,0x10,0x08,255), IM_COL32(0x55,0xFF,0x88,255), "*** COMMODORE BASIC ***" },
+    { "apple2plus", IM_COL32(0x00,0x00,0x00,255), IM_COL32(0x00,0x00,0x00,255), IM_COL32(0xFF,0xFF,0xFF,255), "APPLE ][" },
     { "spectrum48", IM_COL32(0xD7,0xD7,0xD7,255), IM_COL32(0xCD,0xCD,0xCD,255), IM_COL32(0x00,0x00,0x00,255), "(c) 1982 Sinclair Research Ltd" },
-    { "apple2e",    IM_COL32(0x06,0x12,0x08,255), IM_COL32(0x06,0x12,0x08,255), IM_COL32(0x33,0xFF,0x66,255), "]" },
+    { "apple2e",    IM_COL32(0x00,0x00,0x00,255), IM_COL32(0x00,0x00,0x00,255), IM_COL32(0xFF,0xFF,0xFF,255), "Apple //e" },
 };
 
 const BootLook* bootLook(const std::string& type) {
@@ -101,7 +104,8 @@ void Application::drawMachines() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(48.0f, 36.0f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, t.bg);
     ImGui::Begin("##machines", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                  ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleColor();
@@ -109,11 +113,27 @@ void Application::drawMachines() {
 
     // Heading ---------------------------------------------------------------
     ImGui::PushFont(ui::fontUIBold());
+    const float headingY = ImGui::GetCursorPosY();
     ImGui::SetWindowFontScale(1.6f);
     ImGui::TextUnformatted("Which machine did you have?");
     ImGui::SetWindowFontScale(1.0f);
     ImGui::PopFont();
     ui::TextMuted("Power one on, or build one that never existed.");
+    {
+        const char* label = "Find ROMs...";
+        const float w = ImGui::CalcTextSize(label).x + 28.0f;
+        const ImVec2 below = ImGui::GetCursorPos();
+        ImGui::SetCursorPos({ ImGui::GetContentRegionMax().x - w, headingY + 6.0f });
+        if (ImGui::Button(label, { w, 30.0f })) findRoms();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Choose a folder; ROMs are recognised by their contents,\nso it doesn't matter what the files are called.");
+        ImGui::SetCursorPos(below);
+    }
+    if (!romScanMsg_.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(romScanMsg_.c_str());
+        ImGui::PopTextWrapPos();
+    }
     ImGui::Dummy({ 0.0f, 16.0f });
 
     // Cards -----------------------------------------------------------------
@@ -127,6 +147,7 @@ void Application::drawMachines() {
 
     for (int i = 0; i < nCards; ++i) {
         if (i % cols != 0) ImGui::SameLine(0.0f, kCardGap);
+        else if (i > 0)    ImGui::Dummy({ 0.0f, kCardGap - ImGui::GetStyle().ItemSpacing.y * 2.0f });
         const bool isDesign = (i == int(presets_.size()));
         const PresetInfo* preset = isDesign ? nullptr : &presets_[i];
         const bool isActive = preset && !activePresetType_.empty()
@@ -171,9 +192,8 @@ void Application::drawMachines() {
                 if (isActive && screenTex_) {
                     updateScreenTexture();
                     dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 255), 8.0f);
-                    const auto info = machine_.screenInfo();
-                    if (info.width > 0 && info.height > 0) {
-                        const float sw = float(info.width), sh = float(info.height);
+                    if (machine_.screenInfo().width > 0) {
+                        const float sw = screenSize().x, sh = screenSize().y;
                         const float sc = std::min(w / sw, kThumbH / sh);
                         const ImVec2 sz { sw * sc, sh * sc };
                         const ImVec2 o  { p0.x + (w - sz.x) * 0.5f, p0.y + (kThumbH - sz.y) * 0.5f };
@@ -219,7 +239,7 @@ void Application::drawMachines() {
             ImGui::SetCursorPosY(kCardH - 16.0f - 32.0f - 24.0f);
             if (isActive) {
                 ui::StatusDot(t.accent); ImGui::SameLine(0.0f, 6.0f);
-                ImGui::TextColored(t.accent, "Running now");
+                ImGui::TextColored(t.accent, emulatorRunning_ ? "Running now" : "Paused");
             } else if (ready) {
                 ui::StatusDot(t.ok); ImGui::SameLine(0.0f, 6.0f);
                 ImGui::TextColored(t.ok, "ROMs ready");

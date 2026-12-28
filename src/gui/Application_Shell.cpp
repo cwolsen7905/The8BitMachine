@@ -64,12 +64,13 @@ void vSeparator() {
 
 } // namespace
 
-// Shared speed presets — used by the toolbar combo and the Emulator menu.
+// Shared speed choices, relative to the machine's own clock.
 const Application::SpeedPreset Application::kSpeedPresets[] = {
-    { "60 kHz",  1'000  },
-    { "500 kHz", 8'333  },
-    { "1 MHz",   16'667 },
-    { "2 MHz",   33'333 },
+    { "1/16 speed", 1.0 / 16 },
+    { "Half speed", 0.5      },
+    { "Normal",     1.0      },
+    { "2x speed",   2.0      },
+    { "4x speed",   4.0      },
 };
 const int Application::kSpeedPresetCount =
     int(sizeof(Application::kSpeedPresets) / sizeof(Application::kSpeedPresets[0]));
@@ -159,13 +160,13 @@ void Application::drawToolbar() {
     {
         const char* current = "custom";
         for (int i = 0; i < kSpeedPresetCount; ++i)
-            if (kSpeedPresets[i].cycles == cyclesPerFrame_) current = kSpeedPresets[i].label;
-        ImGui::SetNextItemWidth(96.0f);
+            if (cyclesFor(kSpeedPresets[i]) == cyclesPerFrame_) current = kSpeedPresets[i].label;
+        ImGui::SetNextItemWidth(104.0f);
         if (ImGui::BeginCombo("##speed", current)) {
             for (int i = 0; i < kSpeedPresetCount; ++i) {
-                const bool sel = kSpeedPresets[i].cycles == cyclesPerFrame_;
+                const bool sel = cyclesFor(kSpeedPresets[i]) == cyclesPerFrame_;
                 if (ImGui::Selectable(kSpeedPresets[i].label, sel))
-                    cyclesPerFrame_ = kSpeedPresets[i].cycles;
+                    cyclesPerFrame_ = cyclesFor(kSpeedPresets[i]);
                 if (sel) ImGui::SetItemDefaultFocus();
             }
             ImGui::EndCombo();
@@ -185,8 +186,12 @@ void Application::drawToolbar() {
         }
         if (warp) ImGui::PopStyleColor(2);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Inject LOADed files straight into RAM, skipping the IEC bus");
+            ImGui::SetTooltip(machine_.warpLoadSupported()
+                ? "Disk loads finish at once instead of at 1541 speed"
+                : "Warp needs the stock Commodore KERNAL; this one loads at 1541 speed");
     }
+
+    drawJoystickPicker();
 
     // Right side ------------------------------------------------------------
     {
@@ -228,6 +233,25 @@ void Application::drawToolbar() {
     ImGui::End();
 }
 
+void Application::drawJoystickPicker() {
+    const int ports = machine_.joystickPorts();
+    if (ports == 0 || activePresetType_.empty()) return;
+    static const char* const kNames[] = { "Joystick off", "Joystick 1", "Joystick 2" };
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(118.0f);
+    if (ImGui::BeginCombo("##joy", ports == 1 && joyPort_ == 1 ? "Joystick on" : kNames[joyPort_])) {
+        for (int i = 0; i <= ports; ++i)
+            if (ImGui::Selectable(ports == 1 && i == 1 ? "Joystick on" : kNames[i], joyPort_ == i)) {
+                machine_.setJoystick(std::max(joyPort_, 1), 0);
+                joyPort_ = i; joyKeys_ = joySent_ = 0;
+            }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Arrow keys steer, Option/Alt fires. A game controller works too.%s",
+                          ports == 2 ? "\nMost C64 games use port 2." : "");
+}
+
 // ---------------------------------------------------------------------------
 // Status bar
 // ---------------------------------------------------------------------------
@@ -239,7 +263,7 @@ void Application::drawStatusBar() {
     ImGui::SetCursorPosY((kStatusH - ImGui::GetTextLineHeight()) * 0.5f);
     ui::PushMono();
 
-    const double effMHz = (cyclesPerFrame_ * 60.0) / 1'000'000.0;
+    const double effMHz = cyclesPerFrame_ * 60.0 / 1'000'000.0;
     ImGui::TextDisabled("%.2f MHz", effMHz);
     ImGui::SameLine(0.0f, 20.0f);
     ImGui::TextDisabled("cycles %llu", (unsigned long long)cycleCount_);
@@ -286,11 +310,12 @@ void Application::drawFullscreenScreen() {
 
     const auto info = machine_.screenInfo();
     if (info.width > 0 && info.height > 0 && screenTex_) {
-        const float w = float(info.width), h = float(info.height);
+        const float w = screenSize().x, h = screenSize().y;
         const float scale = std::max(1.0f, std::floor(std::min(vp->Size.x / w, vp->Size.y / h)));
         const ImVec2 sz { w * scale, h * scale };
         ImGui::SetCursorPos({ (vp->Size.x - sz.x) * 0.5f, (vp->Size.y - sz.y) * 0.5f });
         ImGui::Image(static_cast<ImTextureID>(screenTex_), sz);
+        drawScanlines(ImGui::GetItemRectMin(), sz);
     }
 
     // Brief exit hint after entering fullscreen.

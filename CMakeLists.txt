@@ -144,7 +144,7 @@ set(SOURCES
     src/emulator/devices/VIC6566.cpp
 )
 
-list(APPEND SOURCES src/gui/FileDialog.cpp)
+list(APPEND SOURCES src/gui/FileDialog.cpp src/gui/RomFinder.cpp)
 
 if(APPLE)
     add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${SOURCES})

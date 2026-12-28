@@ -46,6 +46,10 @@ public:
     void mixInto(float* out, int frames) {
         size_t r = read_.load(std::memory_order_relaxed);
         const size_t w = write_.load(std::memory_order_acquire);
+        // If the emulator has got well ahead of the sound card, skip forward
+        // so what you hear stays close to what you see.
+        const size_t queued = (w + ring_.size() - r) % ring_.size();
+        if (queued > 4096) r = (r + queued - 1536) % ring_.size();
         for (int i = 0; i < frames && r != w; ++i) {
             last_ = ring_[r];
             r = (r + 1) % ring_.size();

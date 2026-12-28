@@ -45,7 +45,7 @@ struct Palette {
 };
 
 // Per-machine accent presets. Custom machines use Amber.
-enum class Accent { C64, Spectrum, AppleII, Custom };
+enum class Accent { C64, Vic20, Pet, Spectrum, AppleII, AppleIIPlus, Custom };
 
 const Palette& theme();
 

@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "preset_type": "apple2plus",
+  "name": "Apple II+",
+  "description": "MOS 6502 at 1 MHz · text, lo-res and hi-res colour · 64 KB RAM · Disk II",
+  "cpu": "MOS 6502",
+  "key_matrix_transpose": false,
+  "roms": [
+    {
+      "key": "rom",
+      "label": "ROM",
+      "description": "12 KB ROM ($D000-$FFFF), or 20 KB with the Disk II boot ROM"
+    }
+  ]
+}

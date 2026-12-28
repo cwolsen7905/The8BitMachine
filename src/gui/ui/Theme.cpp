@@ -19,8 +19,11 @@ ImFont* g_fontMono   = nullptr;
 ImVec4 accentColor(Accent a) {
     switch (a) {
         case Accent::C64:      return rgb(0x4d, 0x9f, 0xff);
+        case Accent::Vic20:    return rgb(0x4f, 0xd0, 0xe0);
+        case Accent::Pet:      return rgb(0x7d, 0xe0, 0x9a);
         case Accent::Spectrum: return rgb(0xe0, 0xb3, 0x4a);
         case Accent::AppleII:  return rgb(0x6f, 0xd3, 0x8a);
+        case Accent::AppleIIPlus: return rgb(0xe0, 0x7a, 0x9a);
         case Accent::Custom:   return rgb(0xe0, 0x9a, 0x3a);
     }
     return rgb(0x4d, 0x9f, 0xff);

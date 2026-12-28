@@ -21,11 +21,10 @@ struct PresetRomEntry {
 struct PresetInfo {
     std::string              name;
     std::string              description;
-    std::string              presetType;   // "c64", "spectrum", …
+    std::string              presetType;   // see Machine::buildPreset
     std::string              path;         // absolute path to the .json file
     std::string              cpu;
-    int                      cyclesPerFrame    = 0;
-    bool                     keyMatrixTranspose = true;
+    bool                     keyMatrixTranspose = false;
     std::vector<PresetRomEntry> roms;
 };
 
@@ -37,21 +36,18 @@ struct PresetInfo {
 
 #include "emulator/core/IBusDevice.h"
 #include "emulator/core/Machine.h"
+#include "gui/ui/Theme.h"
 #include "imgui_memory_editor.h"
 #include <functional>
 
 // ---------------------------------------------------------------------------
-// PresetDriver — bundles everything Application needs to activate one preset
-// type.  Add a new entry to kPresetDrivers[] in Application.cpp to support a
-// new machine without touching any existing dispatch logic.
+// PresetLook — what the shell adds to a preset built by Machine::buildPreset:
+// its accent colour and the names shown in the disassembler. One entry per
+// machine in kPresetLooks[] (Application_Presets.cpp).
 // ---------------------------------------------------------------------------
-struct PresetDriver {
+struct PresetLook {
     std::string presetType;    // must match PresetInfo::presetType from JSON
-    bool        resetScreenTex = false;  // true when the screen texture dimensions change
-    std::function<MachineConfigResult(
-        Machine&,
-        const std::unordered_map<std::string, std::string>& romPaths,
-        bool keyMatrixTranspose)> build;
+    ui::Accent  accent;
     std::unordered_map<uint16_t, std::string> disasmLabels;
 };
 
@@ -62,6 +58,11 @@ public:
 
     bool init();
     void run();
+
+    // the-8-bit-machine [--machine <preset>] [--view desk|command-center] [file]
+    // Powers on a machine whose ROMs are already set up, and mounts or runs
+    // the file on it. Call after init(). Unknown arguments are reported.
+    void openFromCommandLine(int argc, char** argv);
 
 private:
     // -----------------------------------------------------------------------
@@ -82,7 +83,19 @@ private:
     Machine  machine_;
     bool     emulatorRunning_ = false;
     uint64_t cycleCount_      = 0;
-    int      cyclesPerFrame_  = 1000;   // ~60 kHz at 60 fps (debug default)
+    // Emulated cycles per 1/60 s of real time, whatever the display's refresh
+    // rate. normalCyclesPerFrame() is the machine's real speed.
+    int      cyclesPerFrame_  = 16'667;
+    double   cycleDebt_       = 0.0;    // fraction of a cycle carried between frames
+    Uint64   lastTick_        = 0;      // performance counter at the last update
+
+    // Host arrow keys and game controllers stand in for a joystick. 0 = the
+    // arrows are cursor keys; otherwise the port they drive.
+    int                 joyPort_    = 0;
+    uint8_t             joyKeys_    = 0;     // from the keyboard, Machine::setJoystick bits
+    uint8_t             joySent_    = 0;
+    SDL_GameController* controller_ = nullptr;
+    bool                scanlines_  = false;
 
     // -----------------------------------------------------------------------
     // Peripherals — external devices (drives, etc.)
@@ -213,6 +226,8 @@ private:
 
     // Preset dialog status message
     std::string presetMsg_;
+    bool        presetError_ = false;
+    std::string romScanMsg_;            // result of the last ROM search
 
     // Switchable Region
     char        designerSRStart_[5]{};
@@ -259,7 +274,20 @@ private:
     static constexpr float kToolbarH = 44.0f;
     static constexpr float kStatusH  = 26.0f;
 
-    struct SpeedPreset { const char* label; int cycles; };
+    struct SpeedPreset { const char* label; double factor; };
+    int  normalCyclesPerFrame() const { return int(machine_.clockHz() / 60.0 + 0.5); }
+    int  cyclesFor(const SpeedPreset& p) const { return int(normalCyclesPerFrame() * p.factor + 0.5); }
+    void runForElapsedTime();
+    bool stepMachine();                 // one cycle, drive included; false if the CPU was held
+    void sendJoystick();
+    ImVec2 screenSize() const;          // picture size in square pixels
+    void drawScanlines(ImVec2 topLeft, ImVec2 size);
+    void drawJoystickPicker();
+    void findRoms();                    // choose a folder and look for ROMs in it
+    void runProgram(const std::string& path);   // .prg on a Commodore
+    void armWarpLoad();
+    std::string pendingProgram_;    // .prg waiting for BASIC to finish starting
+    void applySavedSpeed(const MachineConfigResult& r);
     static const SpeedPreset kSpeedPresets[];
     static const int         kSpeedPresetCount;
 
@@ -289,7 +317,6 @@ private:
     void ejectMedia(IPeripheral* p);
     void browseMedia(IPeripheral* p);
     void handleDroppedFile(const std::string& path);
-    void performWarpLoad();                         // KERNAL ILOAD trap handler
     void rewirePeripherals(const std::string& presetType);
     void updateKeyboardCaptureFromImage();
     void drawScreenContent();

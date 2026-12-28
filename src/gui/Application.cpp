@@ -23,11 +23,13 @@
 #  include <SDL_opengl.h>
 #endif
 
+#include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 
-static constexpr const char* kAppVersion = "v0.32.0";
+static constexpr const char* kAppVersion = T8BM_VERSION;   // from CMake
 
 // ---------------------------------------------------------------------------
 // Construction / destruction
@@ -39,7 +41,7 @@ Application::Application() {
     memEditor_.UserData = this;
 
     memEditor_.ReadFn = [](const ImU8* /*mem*/, size_t off, void* ud) -> ImU8 {
-        return static_cast<Application*>(ud)->machine_.bus().read(static_cast<uint16_t>(off));
+        return static_cast<Application*>(ud)->machine_.bus().peek(static_cast<uint16_t>(off));
     };
     memEditor_.WriteFn = [](ImU8* /*mem*/, size_t off, ImU8 d, void* ud) {
         static_cast<Application*>(ud)->machine_.bus().write(static_cast<uint16_t>(off), d);
@@ -66,6 +68,7 @@ Application::Application() {
 
 Application::~Application() {
     if (audioDevice_) SDL_CloseAudioDevice(audioDevice_);
+    if (controller_)  SDL_GameControllerClose(controller_);
     if (screenTex_) glDeleteTextures(1, &screenTex_);
 
     ImGui_ImplOpenGL3_Shutdown();
@@ -82,7 +85,7 @@ Application::~Application() {
 // ---------------------------------------------------------------------------
 
 bool Application::init() {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_AUDIO) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return false;
     }
@@ -185,9 +188,6 @@ bool Application::init() {
         }
     });
 
-    machine_.setIRQCallback([this]() { machine_.cpu().irq(); });
-    machine_.setNMICallback([this]() { machine_.cpu().nmi(); });
-
     // --- SDL audio: mono float32 at 44100 Hz, 512-sample callback ---
     SDL_AudioSpec want{};
     want.freq     = 44100;
@@ -195,10 +195,13 @@ bool Application::init() {
     want.channels = 1;
     want.samples  = 512;
     want.callback = [](void* ud, Uint8* stream, int len) {
-        static_cast<SID6581*>(ud)->generateSamples(
-            reinterpret_cast<float*>(stream), len / sizeof(float), 44100.0f);
+        auto* m = static_cast<Machine*>(ud);
+        auto* out = reinterpret_cast<float*>(stream);
+        const int frames = len / int(sizeof(float));
+        m->sid().generateSamples(out, frames, AudioSink::kSampleRate);
+        m->audio().mixInto(out, frames);      // speaker, beeper, VIC-20 voices
     };
-    want.userdata = &machine_.sid();
+    want.userdata = &machine_;
 
     SDL_AudioSpec have{};
     audioDevice_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
@@ -224,9 +227,9 @@ bool Application::init() {
                     rewirePeripherals(result.presetType);
                 } else {
                     machine_.reset();
+                    rewirePeripherals("");
                 }
-                if (result.cyclesPerFrame > 0)
-                    cyclesPerFrame_ = result.cyclesPerFrame;
+                applySavedSpeed(result);
                 cycleCount_ = 0;
             }
             loadUIState(sessionPath);
@@ -287,7 +290,23 @@ void Application::processEvents() {
 
         if (e.type == SDL_WINDOWEVENT &&
             e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+        {
             machine_.clearKeys();
+            joyKeys_ = 0;
+        }
+
+        if (e.type == SDL_CONTROLLERDEVICEADDED && !controller_) {
+            controller_ = SDL_GameControllerOpen(e.cdevice.which);
+            if (controller_) {
+                termPrint(std::string("[Joystick] ") + SDL_GameControllerName(controller_) + " connected");
+                if (joyPort_ == 0 && machine_.joystickPorts() > 0) joyPort_ = machine_.joystickPorts();
+            }
+        }
+        if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller_ &&
+            e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller_))) {
+            SDL_GameControllerClose(controller_);
+            controller_ = nullptr;
+        }
 
         if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
             const SDL_Keycode sym     = e.key.keysym.sym;
@@ -328,45 +347,98 @@ void Application::processEvents() {
             }
 
             // Route to the active machine's keyboard matrix while captured.
-            if (keyboardCaptured_)
+            if (keyboardCaptured_) {
+                if (joyPort_ != 0) {
+                    uint8_t bit = 0;
+                    switch (sym) {
+                        case SDLK_UP:    bit = 0x01; break;
+                        case SDLK_DOWN:  bit = 0x02; break;
+                        case SDLK_LEFT:  bit = 0x04; break;
+                        case SDLK_RIGHT: bit = 0x08; break;
+                        case SDLK_LALT: case SDLK_RALT: bit = 0x10; break;
+                        default: break;
+                    }
+                    if (bit) {
+                        if (pressed) joyKeys_ |= bit; else joyKeys_ &= uint8_t(~bit);
+                        continue;
+                    }
+                }
                 machine_.keyEvent(sym, pressed);
-        }
-    }
-
-    if (emulatorRunning_) {
-        ICPU& cpu = machine_.cpu();
-        watchpointHit_ = false;
-        for (int i = 0; i < cyclesPerFrame_; ++i) {
-            machine_.clock();
-            cpu.clock();
-            drive1541_.clock();
-            machine_.cia2().updateIECInputBits();
-            ++cycleCount_;
-
-            if (watchpointHit_) {
-                emulatorRunning_ = false;
-                std::ostringstream msg;
-                msg << "[Watchpoint] $" << std::uppercase << std::hex
-                    << std::setfill('0') << std::setw(4) << (unsigned)watchpointHitAddr_
-                    << (watchpointHitWrite_ ? " WRITE" : " READ");
-                termPrint(msg.str());
-                termPrint(cpu.stateString());
-                watchpointHit_ = false;
-                break;
-            }
-
-            if (cpu.complete() && !breakpoints_.empty()
-                    && breakpoints_.count(cpu.getPC())) {
-                emulatorRunning_ = false;
-                std::ostringstream bpMsg;
-                bpMsg << "[Break] $" << std::uppercase << std::hex
-                      << std::setfill('0') << std::setw(4) << (unsigned)cpu.getPC();
-                termPrint(bpMsg.str());
-                termPrint(cpu.stateString());
-                break;
             }
         }
     }
+
+    sendJoystick();
+    runForElapsedTime();
+    if (!pendingProgram_.empty() && double(cycleCount_) >= machine_.clockHz() * 3.5)
+        runProgram(std::string(pendingProgram_));
+}
+
+bool Application::stepMachine() {
+    const bool ran = machine_.tick();
+    if (ran && activePresetType_ == "c64") {
+        // The drive answers bit for bit, so it moves with the CPU.
+        drive1541_.clock();
+        machine_.cia2().updateIECInputBits();
+    }
+    ++cycleCount_;
+    return ran;
+}
+
+// Run the machine for as long as really passed since the last call, so its
+// speed doesn't depend on the display's refresh rate.
+void Application::runForElapsedTime() {
+    const Uint64 now = SDL_GetPerformanceCounter();
+    const double freq = double(SDL_GetPerformanceFrequency());
+    // After a stall (a file dialog, a sleeping laptop) carry on, don't catch up.
+    const double elapsed = std::min(double(now - lastTick_) / freq, 0.05);
+    lastTick_ = now;
+    if (!emulatorRunning_) { cycleDebt_ = 0.0; return; }
+
+    cycleDebt_ += elapsed * 60.0 * cyclesPerFrame_;
+    int cycles = int(cycleDebt_);
+    cycleDebt_ -= cycles;
+
+    ICPU& cpu = machine_.cpu();
+    watchpointHit_ = false;
+    auto stop = [&](const char* what, uint16_t addr, const char* suffix) {
+        emulatorRunning_ = false;
+        termPrint(std::string(what) + ui::hex16(addr) + suffix);
+        termPrint(cpu.stateString());
+    };
+    for (int i = 0; i < cycles; ++i) {
+        const bool ran = stepMachine();
+        if (watchpointHit_) {
+            watchpointHit_ = false;
+            stop("[Watchpoint] ", watchpointHitAddr_, watchpointHitWrite_ ? " WRITE" : " READ");
+            return;
+        }
+        if (ran && !breakpoints_.empty() && cpu.complete() && breakpoints_.count(cpu.getPC())) {
+            stop("[Break] ", cpu.getPC(), "");
+            return;
+        }
+        // A host too slow for this speed drops time instead of locking up.
+        if ((i & 0x3FFF) == 0x3FFF &&
+            double(SDL_GetPerformanceCounter() - now) / freq > 0.05) { cycleDebt_ = 0.0; return; }
+    }
+}
+
+void Application::sendJoystick() {
+    uint8_t bits = joyKeys_;
+    if (controller_) {
+        auto btn  = [&](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(controller_, b) != 0; };
+        const int x = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTX);
+        const int y = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTY);
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_UP)    || y < -12000) bits |= 0x01;
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_DOWN)  || y >  12000) bits |= 0x02;
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_LEFT)  || x < -12000) bits |= 0x04;
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || x >  12000) bits |= 0x08;
+        if (btn(SDL_CONTROLLER_BUTTON_A) || btn(SDL_CONTROLLER_BUTTON_B)) bits |= 0x10;
+    }
+    if (joyPort_ == 0) bits = 0;
+    if (bits == joySent_) return;
+    joySent_ = bits;
+    machine_.setJoystick(joyPort_ == 0 ? 1 : joyPort_, bits);
 }
 
 // ---------------------------------------------------------------------------
@@ -416,13 +488,21 @@ void Application::drawMenuBar() {
 
         ImGui::Separator();
 
-        if (ImGui::MenuItem("Load ROM...", "Ctrl+O"))
+        const bool commodore = activePresetType_ == "c64" || activePresetType_ == "vic20"
+                            || activePresetType_ == "pet";
+        if (ImGui::MenuItem("Run Program (.prg)...", nullptr, false, commodore)) {
+            const std::string path = FileDialog::openFile("Run Program", { "prg", "PRG" });
+            if (!path.empty()) runProgram(path);
+        }
+        if (ImGui::MenuItem("Load ROM into Memory..."))
             loadRomDialog();
 
         ImGui::Separator();
 
         if (ImGui::MenuItem("Machines...", nullptr, showMachines_))
             showMachines_ = !showMachines_;
+        if (ImGui::MenuItem("Find ROMs in a Folder..."))
+            findRoms();
 
         if (ImGui::BeginMenu("Load Preset", !presets_.empty())) {
             for (int pi = 0; pi < (int)presets_.size(); ++pi)
@@ -459,8 +539,8 @@ void Application::drawMenuBar() {
         if (ImGui::BeginMenu("Speed")) {
             for (int i = 0; i < kSpeedPresetCount; ++i) {
                 const auto& p = kSpeedPresets[i];
-                if (ImGui::MenuItem(p.label, nullptr, cyclesPerFrame_ == p.cycles))
-                    cyclesPerFrame_ = p.cycles;
+                if (ImGui::MenuItem(p.label, nullptr, cyclesPerFrame_ == cyclesFor(p)))
+                    cyclesPerFrame_ = cyclesFor(p);
             }
             ImGui::EndMenu();
         }
@@ -489,6 +569,7 @@ void Application::drawMenuBar() {
                 if (ImGui::MenuItem(labels[i], nullptr, deskScale_ == i)) deskScale_ = i;
             ImGui::EndMenu();
         }
+        ImGui::MenuItem("Scanlines", nullptr, &scanlines_);
         if (ImGui::MenuItem("Fullscreen", "F11 / Ctrl+Shift+F", fullscreen_)) toggleFullscreen();
         ImGui::Separator();
         if (ImGui::MenuItem("Reset Layout")) {
@@ -537,19 +618,29 @@ void Application::updateScreenTexture() {
             screenTexW_ = info.width;
             screenTexH_ = info.height;
         }
-
-        // VIC has a dirty flag; ULA and others always upload every frame
-        VIC6566& vic = machine_.vic();
-        bool vicActive = (info.pixels == vic.framebuffer());
-        if (!vicActive || vic.frameDirty()) {
-            glBindTexture(GL_TEXTURE_2D, screenTex_);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-                            info.width, info.height,
-                            GL_RGBA, GL_UNSIGNED_BYTE, info.pixels);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            if (vicActive) vic.clearDirty();
-        }
+        glBindTexture(GL_TEXTURE_2D, screenTex_);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, info.width, info.height,
+                        GL_RGBA, GL_UNSIGNED_BYTE, info.pixels);
+        glBindTexture(GL_TEXTURE_2D, 0);
     }
+}
+
+ImVec2 Application::screenSize() const {
+    const auto info = machine_.screenInfo();
+    if (info.width <= 0 || info.height <= 0) return { 320.0f, 200.0f };
+    return { float(info.width) * info.aspect, float(info.height) };
+}
+
+// Darken the lower edge of every picture line, like the gaps between a CRT's
+// scan lines. Pointless when lines are under two pixels tall.
+void Application::drawScanlines(ImVec2 o, ImVec2 size) {
+    const int lines = machine_.screenInfo().height;
+    if (!scanlines_ || lines <= 0 || size.y / float(lines) < 2.0f) return;
+    const float h = size.y / float(lines);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < lines; ++i)
+        dl->AddRectFilled({ o.x, o.y + (float(i) + 0.68f) * h }, { o.x + size.x, o.y + float(i + 1) * h },
+                          IM_COL32(0, 0, 0, 85));
 }
 
 // Capture rule shared by the Desk glass and the Command Center screen pane:
@@ -571,12 +662,10 @@ void Application::updateKeyboardCaptureFromImage() {
 }
 
 void Application::drawScreenContent() {
-    auto info = machine_.screenInfo();
     updateScreenTexture();
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    float  w     = info.width  > 0 ? float(info.width)  : 1.0f;
-    float  h     = info.height > 0 ? float(info.height) : 1.0f;
+    const float w = screenSize().x, h = screenSize().y;
     float  scale = std::min(avail.x / w, avail.y / h);
     const ImVec2 sz{ w * scale, h * scale };
 
@@ -585,6 +674,7 @@ void Application::drawScreenContent() {
     ImGui::SetCursorPos({ c.x + (avail.x - sz.x) * 0.5f, c.y + (avail.y - sz.y) * 0.5f });
     ImGui::Image(static_cast<ImTextureID>(screenTex_), sz);
     updateKeyboardCaptureFromImage();
+    drawScanlines(ImGui::GetItemRectMin(), sz);
 
     if (keyboardCaptured_) {
         const ImVec2 p0 = ImGui::GetItemRectMin();
@@ -742,13 +832,7 @@ void Application::drawModals() {
 void Application::emulatorStep() {
     emulatorRunning_ = false;
     ICPU& cpu = machine_.cpu();
-    do {
-        machine_.clock();
-        cpu.clock();
-        drive1541_.clock();
-        machine_.cia2().updateIECInputBits();
-        ++cycleCount_;
-    } while (!cpu.complete());
+    while (!stepMachine() || !cpu.complete()) {}
     termPrint(cpu.stateString());
 }
 
@@ -764,7 +848,8 @@ void Application::emulatorReset() {
     termPrint("Design your own 8-bit computer.");
     termPrint("Pick a CPU, add devices, wire the address space.");
     termPrint("");
-    termPrint("Default machine: MOS 8502 + CIA1 + CIA2 + 64 KB RAM");
+    termPrint((activeMachineName_.empty() ? std::string("Custom machine") : activeMachineName_)
+              + "  |  " + machine_.cpu().cpuName());
     termPrint("System reset.");
     termPrint(machine_.cpu().stateString());
     termPrint("");
@@ -923,6 +1008,8 @@ void Application::saveUIState(const std::string& path) {
     ui["preset_roms"]    = presetRoms;
     ui["ui_mode"]        = (uiMode_ == UIMode::Desk) ? "desk" : "command_center";
     ui["desk_scale"]     = deskScale_;
+    ui["scanlines"]      = scanlines_;
+    ui["joystick_port"]  = joyPort_;
     ui["recent_configs"] = recentConfigs_;
 
     json bpArray = json::array();
@@ -963,6 +1050,8 @@ void Application::loadUIState(const std::string& path) {
 
     uiMode_    = (ui.value("ui_mode", "desk") == "desk") ? UIMode::Desk : UIMode::CommandCenter;
     deskScale_ = ui.value("desk_scale", deskScale_);
+    scanlines_ = ui.value("scanlines",  scanlines_);
+    joyPort_   = std::clamp(ui.value("joystick_port", joyPort_), 0, machine_.joystickPorts());
 
     if (ui.contains("preset_roms") && ui["preset_roms"].is_object()) {
         for (const auto& [type, roms] : ui["preset_roms"].items())
@@ -1001,6 +1090,7 @@ void Application::loadUIState(const std::string& path) {
 
     if (ui.value("drive1541_warp", false))
         drive1541_.setWarpEnabled(true);
+    armWarpLoad();
 
     if (ui.contains("breakpoints") && ui["breakpoints"].is_array()) {
         for (const auto& bp : ui["breakpoints"])
@@ -1053,8 +1143,7 @@ void Application::loadMachineConfig(const std::string& path) {
         machine_.reset();
         rewirePeripherals("");
     }
-    if (result.cyclesPerFrame > 0)
-        cyclesPerFrame_ = result.cyclesPerFrame;
+    applySavedSpeed(result);
     cycleCount_      = 0;
     emulatorRunning_ = false;
     memColorsDirty_  = true;
@@ -1074,6 +1163,7 @@ void Application::newMachine() {
     allowRomEdit_    = false;
     memColorsDirty_  = true;
     cycleCount_      = 0;
+    cyclesPerFrame_  = normalCyclesPerFrame();
     rewirePeripherals("");   // clears peripherals, name, sets custom accent
     showMachines_    = false;
 }
@@ -1090,56 +1180,67 @@ void Application::pushRecentConfig(const std::string& path) {
 // Peripherals menu
 // ---------------------------------------------------------------------------
 
-// C64 KERNAL zero-page locations used by the warp-load trap.
-namespace C64ZP {
-    constexpr uint16_t FN_LEN    = 0x00B7;  // current filename length
-    constexpr uint16_t FN_PTR_LO = 0x00BB;  // filename pointer (lo/hi)
-    constexpr uint16_t FN_PTR_HI = 0x00BC;
-    constexpr uint16_t STATUS    = 0x0090;  // I/O status byte ($04 = file not found)
-    constexpr uint16_t LOAD_LO   = 0x00AC;  // load start address (lo/hi)
-    constexpr uint16_t LOAD_HI   = 0x00AD;
-    constexpr uint16_t END_LO    = 0x00AE;  // load end address (lo/hi)
-    constexpr uint16_t END_HI    = 0x00AF;
+// Warp load works through the machine's KERNAL hook while a disk is in the
+// drive and the drive's warp switch is on.
+void Application::armWarpLoad() {
+    if (activePresetType_ == "c64" && drive1541_.warpEnabled() && !drive1541_.mountedImage().empty())
+        machine_.enableWarpLoad([this] { return drive1541_.warpLoadInto(machine_.ram()); });
+    else
+        machine_.disableWarpLoad();
 }
 
-// KERNAL ILOAD trap: read the requested filename from zero page, serve it from
-// the mounted image straight into RAM, and set the status bytes the KERNAL
-// expects so the caller sees a clean successful load.
-void Application::performWarpLoad() {
-    Memory& ram = machine_.ram();
-    uint8_t  fnLen = ram.read(C64ZP::FN_LEN);
-    uint16_t fnPtr = ram.read(C64ZP::FN_PTR_LO) |
-                     (uint16_t(ram.read(C64ZP::FN_PTR_HI)) << 8);
-
-    // Convert PETSCII filename to ASCII (same mapping as D64/T64).
-    std::string name;
-    for (int i = 0; i < fnLen; ++i) {
-        uint8_t c = ram.read(fnPtr + i);
-        if (c >= 0x41 && c <= 0x5A) c = c - 0x41 + 'a';
-        else if (c >= 0x61 && c <= 0x7A) c = c - 0x61 + 'A';
-        name += static_cast<char>(c);
+void Application::openFromCommandLine(int argc, char** argv) {
+    std::string file;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const std::string value = i + 1 < argc ? argv[i + 1] : "";
+        if (a == "--machine") {
+            ++i;
+            int found = -1;
+            for (int p = 0; p < (int)presets_.size(); ++p)
+                if (presets_[p].presetType == value) found = p;
+            if (found < 0)                             std::fprintf(stderr, "Unknown machine: %s\n", value.c_str());
+            else if (!presetRomsReady(presets_[found])) openPresetSetup(found);
+            else                                       powerOnPreset(found);
+        } else if (a == "--view") {
+            ++i;
+            uiMode_ = value == "command-center" ? UIMode::CommandCenter : UIMode::Desk;
+        } else if (a.rfind("-psn_", 0) == 0) {
+            // added by the macOS Finder
+        } else if (!a.empty() && a[0] != '-') {
+            file = a;
+        } else {
+            std::fprintf(stderr, "Unknown option: %s\n", a.c_str());
+        }
     }
+    if (!file.empty()) handleDroppedFile(file);
+}
 
-    auto data = drive1541_.loadFile(name);
-    if (data.size() < 3) {
-        ram.write(C64ZP::STATUS, 0x04);   // file not found
+// A program handed over while the machine is still starting waits for BASIC.
+void Application::runProgram(const std::string& path) {
+    if (double(cycleCount_) < machine_.clockHz() * 3.5) {
+        pendingProgram_ = path;
+        showMachines_   = false;
+        emulatorRun();
         return;
     }
+    pendingProgram_.clear();
+    std::ifstream f(path, std::ios::binary);
+    const std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), {});
+    const auto r = data.empty() ? MachineConfigResult{ false, "Could not read " + path }
+                                : machine_.injectPrg(data);
+    termPrint("[Program] " + r.message);
+    if (!r.ok) { showError(r.message); return; }
+    showMachines_ = false;
+    emulatorRun();
+}
 
-    uint16_t loadAddr = data[0] | (uint16_t(data[1]) << 8);
-    for (size_t i = 2; i < data.size(); ++i)
-        ram.write(loadAddr + static_cast<uint16_t>(i - 2), data[i]);
-    uint16_t endAddr = loadAddr + static_cast<uint16_t>(data.size() - 2);
-
-    ram.write(C64ZP::STATUS, 0x00);
-    ram.write(C64ZP::LOAD_LO, loadAddr & 0xFF);
-    ram.write(C64ZP::LOAD_HI, loadAddr >> 8);
-    ram.write(C64ZP::END_LO,  endAddr & 0xFF);
-    ram.write(C64ZP::END_HI,  endAddr >> 8);
-
-    char buf[5];
-    std::snprintf(buf, sizeof buf, "%04X", loadAddr);
-    termPrint(std::string("[Warp] Loaded \"") + name + "\" at $" + buf);
+// Configs from before v0.36 stored a fixed number of cycles per display frame
+// (and the wrong one for the Spectrum). Those values mean "normal speed".
+void Application::applySavedSpeed(const MachineConfigResult& r) {
+    const int c = r.cyclesPerFrame;
+    const bool oldDefault = c == 16'667 || c == 17'030 || c == 69'888;
+    cyclesPerFrame_ = (c <= 0 || (r.hasPreset && oldDefault)) ? normalCyclesPerFrame() : c;
 }
 
 // Mount media on any peripheral and (for the 1541) arm the warp-load trap.
@@ -1150,19 +1251,13 @@ void Application::mountDriveImage(IPeripheral* p, const std::string& path) {
         return;
     }
     termPrint(std::string("[") + p->mediaKind() + "] Mounted: " + path);
-    if (dynamic_cast<Drive1541*>(p)) {
-        machine_.warpLoadTrap().onActivate_ = [this]() { performWarpLoad(); };
-        if (drive1541_.warpEnabled()) machine_.enableWarpLoad();
-    }
+    if (p == static_cast<IPeripheral*>(&drive1541_)) armWarpLoad();
 }
 
 void Application::ejectMedia(IPeripheral* p) {
     p->eject();
     termPrint(std::string("[") + p->mediaKind() + "] Ejected " + p->peripheralName());
-    if (dynamic_cast<Drive1541*>(p)) {
-        machine_.disableWarpLoad();
-        machine_.warpLoadTrap().onActivate_ = nullptr;
-    }
+    if (p == static_cast<IPeripheral*>(&drive1541_)) armWarpLoad();
 }
 
 void Application::browseMedia(IPeripheral* p) {
@@ -1185,6 +1280,8 @@ void Application::handleDroppedFile(const std::string& path) {
     const size_t dot = path.rfind('.');
     if (dot != std::string::npos) ext = path.substr(dot + 1);
     for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
+
+    if (ext == "prg") { runProgram(path); return; }
 
     for (IPeripheral* p : peripherals_) {
         for (const auto& e : p->mediaExtensions()) {

@@ -44,8 +44,7 @@ void Application::drawDeskMonitor(float maxW, float maxH) {
     updateScreenTexture();
 
     const auto info = machine_.screenInfo();
-    const float sw = info.width  > 0 ? float(info.width)  : 320.0f;
-    const float sh = info.height > 0 ? float(info.height) : 200.0f;
+    const float sw = screenSize().x, sh = screenSize().y;
 
     const float availW = maxW - kBezel * 2.0f;
     const float availH = maxH - kBezel * 2.0f - kControlsH - 8.0f;
@@ -111,6 +110,7 @@ void Application::drawDeskMonitor(float maxW, float maxH) {
 
     // Capture: click the glass to type; click elsewhere or Ctrl+Shift+K releases.
     updateKeyboardCaptureFromImage();
+    drawScanlines(s0, sz);
     if (keyboardCaptured_)
         dl->AddRect({ s0.x - 2.0f, s0.y - 2.0f }, { s0.x + sz.x + 2.0f, s0.y + sz.y + 2.0f },
                     ui::u32(t.accent), 6.0f, 0, 2.0f);
@@ -214,7 +214,7 @@ void Application::drawDeskPeripheral(IPeripheral* p) {
         bool warp = d->warpEnabled();
         if (ImGui::Checkbox("Warp load", &warp)) d->setWarpEnabled(warp);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Inject LOADed files straight into RAM, skipping the IEC bus");
+            ImGui::SetTooltip("Disk loads finish at once instead of at 1541 speed");
     }
 
     ImGui::EndChild();
@@ -256,9 +256,7 @@ void Application::drawDesk() {
     const float monMaxH = size.y - pad * 2.0f;
 
     // Compute the monitor's size first so the block can be centred.
-    const auto info = machine_.screenInfo();
-    const float sw = info.width  > 0 ? float(info.width)  : 320.0f;
-    const float sh = info.height > 0 ? float(info.height) : 200.0f;
+    const float sw = screenSize().x, sh = screenSize().y;
     const float scale = deskEffectiveScale(monMaxW - kBezel * 2.0f,
                                            monMaxH - kBezel * 2.0f - kControlsH - 8.0f, sw, sh);
     const float monW = sw * scale + kBezel * 2.0f;
