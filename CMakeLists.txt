@@ -281,6 +281,22 @@ add_custom_target(roms DEPENDS ${ROM_PRGS}
 )
 
 # ---------------------------------------------------------------------------
+# macOS: carry SDL and everything it needs inside the .app
+# ---------------------------------------------------------------------------
+if(APPLE)
+    option(T8BM_BUNDLE_LIBS "Copy the libraries the app uses into the .app" ON)
+    if(T8BM_BUNDLE_LIBS)
+        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                -DAPP=$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>
+                -DSDL2_LIB=$<TARGET_FILE:SDL2::SDL2>
+                -P ${CMAKE_SOURCE_DIR}/cmake/BundleMacLibs.cmake
+            COMMENT "Bundling libraries"
+            VERBATIM)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Headless tools and tests  (cmake -DT8BM_BUILD_TESTS=ON)
 # ---------------------------------------------------------------------------
 option(T8BM_BUILD_TESTS "Build the headless boot harness and unit tests" OFF)

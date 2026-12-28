@@ -94,7 +94,7 @@ jobs:
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: zip -r "${{ env.ARTIFACT }}.zip" build/the-8-bit-machine.app
+        run: zip -ry "${{ env.ARTIFACT }}.zip" build/the-8-bit-machine.app
 
       - name: Package (Linux)
         if: runner.os == 'Linux'

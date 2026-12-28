@@ -51,6 +51,7 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 - **Interrupts**: IRQ is now a level and NMI an edge, as on the real chips
 - **Apple: no disk could load**, because of errors in the disk encoding table
 - **Spectrum** ran at the wrong speed
+- **macOS: "Failed loading SDL3 library" at launch.** The app now carries its libraries, so it runs without Homebrew
 - Dashes, arrows and markers that showed as `?`; text touching the edges of Command Center panes; the register strip showing 6502 registers for a Z80
 
 ## [0.35.0] - 2026-07-24
