@@ -60,7 +60,7 @@ void paneHeader(const char* label) {
 // Body region with padding and its own scrolling.
 bool beginBody(const char* id, bool scroll = true) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
-    const bool open = ImGui::BeginChild(id, { 0.0f, 0.0f }, ImGuiChildFlags_None,
+    const bool open = ImGui::BeginChild(id, { 0.0f, 0.0f }, ImGuiChildFlags_AlwaysUseWindowPadding,
                                         scroll ? 0 : (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse));
     ImGui::PopStyleVar();
     return open;
@@ -81,7 +81,7 @@ void headerTabs(const char* const* labels, int n, int& sel, const char* const* t
 
     // Measure: how many tabs fit, leaving room for a More button if needed.
     const float padX  = 20.0f + 2.0f;
-    const float moreW = ImGui::CalcTextSize("More " "\xe2\x96\xbe").x + padX;
+    const float moreW = ImGui::CalcTextSize("More " "\xe2\x96\xbc").x + padX;
     float total = 0.0f;
     std::vector<float> tw(n);
     for (int i = 0; i < n; ++i) { tw[i] = ImGui::CalcTextSize(labels[i]).x + padX; total += tw[i]; }
@@ -119,7 +119,7 @@ void headerTabs(const char* const* labels, int n, int& sel, const char* const* t
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t.controlHover);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive,  t.controlActive);
         ImGui::PushStyleColor(ImGuiCol_Text,          t.textMuted);
-        if (ImGui::Button("More \xe2\x96\xbe")) ImGui::OpenPopup("##moretabs");
+        if (ImGui::Button("More \xe2\x96\xbc")) ImGui::OpenPopup("##moretabs");
         ImGui::PopStyleColor(4);
         if (ImGui::BeginPopup("##moretabs")) {
             for (int i = 0; i < n; ++i) {
@@ -135,11 +135,13 @@ void headerTabs(const char* const* labels, int n, int& sel, const char* const* t
 
 // Short tab name for a chip: the part before " (" and without a leading
 // "MOS ", so "VIC-IIe (MOS 6566)" becomes "VIC-IIe" and "Drive 8 (1541)"
-// becomes "Drive 8".
+// becomes "Drive 8". An address range (" $D000-$D3FF") goes too.
 std::string shortTab(const std::string& full) {
     std::string s = full;
     const size_t paren = s.find(" (");
     if (paren != std::string::npos) s.erase(paren);
+    const size_t range = s.find(" $");
+    if (range != std::string::npos) s.erase(range);
     if (s.rfind("MOS ", 0) == 0) s.erase(0, 4);
     if (s == "Epyx FastLoad Cart") s = "Epyx";
     return s;
@@ -204,6 +206,12 @@ void Application::drawCCBottomPane() {
 
     std::vector<std::string> shortNames;
     for (const auto& t : tabs) shortNames.push_back(shortTab(t.label));
+    // Two of the same chip: CIA 1 and CIA 2.
+    const std::vector<std::string> plain = shortNames;
+    for (size_t i = 0; i < plain.size(); ++i) {
+        if (std::count(plain.begin(), plain.end(), plain[i]) < 2) continue;
+        shortNames[i] += " " + std::to_string(std::count(plain.begin(), plain.begin() + long(i), plain[i]) + 1);
+    }
     std::vector<const char*> labels, tips;
     for (size_t i = 0; i < tabs.size(); ++i) {
         labels.push_back(shortNames[i].c_str());
@@ -234,12 +242,15 @@ void Application::drawCCCpuStrip() {
         if (digits == 4) ImGui::Text("%04X", v); else ImGui::Text("%02X", v);
         ImGui::SameLine(0.0f, 14.0f);
     };
+    const bool z80 = std::string(cpu.cpuName()).find("Z80") != std::string::npos;
     reg("PC", cpu.getPC(), 4);
+    if (!z80) {
     reg("A",  cpu.regA(),  2);
     reg("X",  cpu.regX(),  2);
     reg("Y",  cpu.regY(),  2);
     reg("SP", cpu.regSP(), 2);
     reg("P",  p,           2);
+    }
     ImGui::TextDisabled("cycles");
     ImGui::SameLine(0.0f, 4.0f);
     ImGui::Text("%llu", (unsigned long long)cycleCount_);
@@ -248,6 +259,11 @@ void Application::drawCCCpuStrip() {
     else                  ImGui::TextColored(t.warn, "paused");
 
     ImGui::SetCursorPos({ 12.0f, 7.0f + ImGui::GetTextLineHeightWithSpacing() });
+    if (z80) {
+        ImGui::TextUnformatted(cpu.stateString().c_str());
+        ImGui::PopFont();
+        return;
+    }
     ImGui::TextDisabled("flags");
     ImGui::SameLine(0.0f, 8.0f);
     ui::FlagBit("N", p & 0x80); ui::FlagBit("V", p & 0x40); ui::FlagBit("-", p & 0x20);

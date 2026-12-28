@@ -454,7 +454,9 @@ void Application::drawDesignerDeviceTable(int& removeIdx, int& moveFrom, int& mo
             ImGui::PushStyleColor(ImGuiCol_Header,        ImVec4(0,0,0,0));
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ui::theme().tintSelect);
             ImGui::PushStyleColor(ImGuiCol_HeaderActive,  ui::theme().tintSelect);
-            if (ImGui::Selectable(e.label.c_str(), designerSelected_ == i))
+            // The range is already in the two columns to the left.
+            const std::string name = e.label.substr(0, e.label.find(" $"));
+            if (ImGui::Selectable(name.c_str(), designerSelected_ == i))
                 designerSelected_ = i;
             ImGui::PopStyleColor(3);
 

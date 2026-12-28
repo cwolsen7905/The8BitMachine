@@ -186,11 +186,11 @@ void Application::drawDisasmContent() {
         ImGui::PopID();
 
         if (isPC && hasBP)
-            ImGui::TextColored(ui::theme().err, "►$%04X", line.addr);
+            ImGui::TextColored(ui::theme().err, "▶$%04X", line.addr);
         else if (isPC)
-            ImGui::TextColored(ui::theme().accent, "► $%04X", line.addr);
+            ImGui::TextColored(ui::theme().accent, "▶ $%04X", line.addr);
         else if (hasBP)
-            ImGui::TextColored(ui::theme().err, "● $%04X", line.addr);
+            ImGui::TextColored(ui::theme().err, "• $%04X", line.addr);
         else
             ImGui::TextDisabled("  $%04X", line.addr);
 

@@ -52,6 +52,7 @@ public:
     virtual void        clock()             {}   // optional
     virtual uint8_t     read (uint16_t offset) const = 0;
     virtual void        write(uint16_t offset, uint8_t value) = 0;
+    virtual uint8_t     peek (uint16_t offset) const { return read(offset); }
 
     virtual std::string statusLine() const { return ""; }
     virtual SubRange    findSubDevice(const IBusDevice*) const { return {}; }
@@ -66,6 +67,7 @@ public:
 | `reset()` | Restore the device to power-on state. Called on CPU reset and on preset load. Must be idempotent. |
 | `clock()` | Called once per emulated CPU cycle if the device is in the active preset's clock list. Default no-op is fine for purely memory-mapped devices. |
 | `read(offset)` | Return the byte at `offset` from the device's base address. Must be `const` — the Bus calls it from the CPU's read path. Do not mutate observable state from `read()` unless the hardware genuinely has side effects on read (e.g., ICR flags clear on read). |
+| `peek(offset)` | What `read()` would return, with no side effects. The debugger uses it. Override it if reading a register changes anything (clears a flag, moves a disk). |
 | `write(offset, value)` | Store or act on a register write. |
 | `statusLine()` | One-line human-readable status for the Machine Designer panel. Keep it short — it appears in a table cell. |
 | `findSubDevice(dev)` | Container devices (e.g., `C64IOSpace`) override this to report where a contained chip lives within their address window. Return `{-1, -1}` (the default) if `dev` is not a sub-device of yours. |
@@ -120,11 +122,11 @@ Or from the Machine Designer at runtime — add a device ID to the dropdown in `
 ```cpp
 class IHasPanel {
 public:
-    virtual void drawPanel(const char* title, bool* open) = 0;
+    virtual void drawPanelContent() = 0;
 };
 ```
 
-Inherit both `IBusDevice` and `IHasPanel` to get a dockable ImGui window listed in the View menu.
+Inherit both `IBusDevice` and `IHasPanel`, and the chip gets its own tab in the Command Center.
 
 ```cpp
 class MyCounter : public IBusDevice, public IHasPanel { … };
@@ -132,18 +134,16 @@ class MyCounter : public IBusDevice, public IHasPanel { … };
 
 ### Contract
 
-- `drawPanel()` is called every ImGui frame while the panel is open. `title` comes from the bus entry label (so two of the same device type get distinct titles). Pass `title` to `ImGui::Begin`.
-- `open` is the standard ImGui close-button pointer — pass it directly to `ImGui::Begin`.
-- `Machine::panelDevices()` uses `dynamic_cast<IHasPanel*>` to discover panel-capable devices. You do not need to register anywhere else.
-- Devices that do not implement `IHasPanel` need zero ImGui knowledge.
+- `drawPanelContent()` draws the body only. Don't call `ImGui::Begin` or `ImGui::End`; the Command Center owns the pane.
+- It is called every frame while the tab is showing. The tab's name comes from the bus entry's label.
+- `Machine::panelDevices()` finds panels by itself, so there is nothing to register.
+- Use the helpers in `src/gui/ui/Widgets.h` for hex values and status colours.
 
 ### Minimal example
 
 ```cpp
-void MyCounter::drawPanel(const char* title, bool* open) {
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void MyCounter::drawPanelContent() {
     ImGui::Text("Count: %u", count_);
-    ImGui::End();
 }
 ```
 
@@ -261,18 +261,22 @@ Register with `CIA2::connectIEC(IIECDevice*)`. See `Drive1541` for the full stat
 
 ## Preset authoring
 
-A preset is a JSON file in `presets/` plus a `buildXxxPreset()` method in `Machine` and one entry in `kPresetDrivers[]`.
+A bundled machine has four parts:
+
+1. `presets/<type>.json`: its name, description and the ROMs to ask for
+2. a row in `presetSpecs()` and a `buildXxx()` method in `Machine.cpp`
+3. a row in `kPresetLooks[]` in `Application_Presets.cpp`: accent colour and disassembler labels
+4. a row in `kBootLooks` in `Application_Machines.cpp`: the thumbnail on its card
 
 ### JSON schema
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "preset_type": "my_machine",
   "name": "My Machine",
-  "description": "One-line description shown in the preset picker",
-  "cpu": "MOS 6510",
-  "cycles_per_frame": 16667,
+  "description": "CPU and speed · picture · sound · memory",
+  "cpu": "MOS 6502",
   "key_matrix_transpose": false,
   "roms": [
     { "key": "rom", "label": "ROM", "description": "16 KB main ROM" }
@@ -282,71 +286,32 @@ A preset is a JSON file in `presets/` plus a `buildXxxPreset()` method in `Machi
 
 | Field | Required | Notes |
 |-------|----------|-------|
-| `version` | yes | Always `1`. |
-| `preset_type` | yes | Unique snake_case key. Must match the key in `kPresetDrivers[]`. |
-| `name` | yes | Shown as the submenu entry under File → Load Preset. |
-| `description` | yes | Shown in the ROM picker dialog. |
-| `cpu` | yes | Must match a `cpuName()` string: `"MOS 8502"`, `"MOS 6510"`, `"WDC 65C02"`, `"Zilog Z80"`. |
-| `cycles_per_frame` | yes | Target CPU cycles per video frame. Sets emulator speed. Examples: 16667 (C64 ~1 MHz @ 60 Hz), 69888 (Spectrum 3.5 MHz @ 50 Hz). |
-| `key_matrix_transpose` | no | Default `false`. Set `true` for MEGA65 OpenROMs C64 keyboard layout. |
-| `roms` | no | Omit if the preset needs no ROM files. Each entry produces one Browse button in the picker dialog. |
+| `preset_type` | yes | Unique key; the same string is used in the C++ tables. |
+| `name`, `description` | yes | Shown on the machine's card. |
+| `cpu` | yes | A `cpuName()` string: `"MOS 6502"`, `"MOS 6510"`, `"MOS 8502"`, `"WDC 65C02"`, `"Zilog Z80"`. |
+| `key_matrix_transpose` | no | `true` for ROMs that use the MEGA65 keyboard layout on a C64. |
+| `roms` | yes | One Browse button each. `key` must match the ROM's key in `presetSpecs()`. |
 
-`roms[].key` is passed to `buildXxxPreset()` inside a `std::map<std::string, std::string>` of `{key → file path}`.
+### Building the machine
 
-### Implementing the preset builder
-
-Add a method to `Machine`:
+`presetSpecs()` lists the machine's clock rate and, for each ROM, the sizes it accepts. `Machine::buildPreset()` loads and checks every ROM before it touches the running machine, so a bad file never leaves a half-built one. It then calls your method with ROMs that are known to be good:
 
 ```cpp
-// Machine.h
-std::string buildMyMachinePreset(const std::map<std::string, std::string>& roms);
-
-// Machine.cpp
-std::string Machine::buildMyMachinePreset(const std::map<std::string, std::string>& roms) {
-    clearForPreset();                        // tears down current machine
-
-    // 1. Mount RAM
-    mountRAM(0x0000, 0xFFFF, "64K RAM");
-
-    // 2. Load ROM(s)
-    auto it = roms.find("rom");
-    if (it == roms.end()) return "ROM path missing";
-    if (!mountROM(0xC000, 0xFFFF, "ROM", it->second))
-        return "Failed to load ROM: " + it->second;
-
-    // 3. Select CPU
-    selectCPU("WDC 65C02");
-
-    // 4. Set clock speed (matches cycles_per_frame in JSON)
-    setCyclesPerFrame(17030);
-
-    // 5. Wire keyboard handler if needed
-    installMyMachineKeyHandler();
-
-    // 6. Reset
-    reset();
-    return "";   // empty string = success
+void Machine::buildMyMachine(const LoadedRoms& roms) {
+    bus_.addDevice(0xC000, 0xFFFF, roms.at("rom"), "ROM $C000-$FFFF");
+    mapRam(0x0000, 0xBFFF, "RAM $0000-$BFFF");
+    // select the CPU, set screen_, the devices to clock and the keyboard handler:
+    // see buildVic20() for a complete, short example
 }
 ```
 
-`clearForPreset()` must be called first — it removes all dynamic devices, clears the bus, and disconnects peripherals.
+Use the machine's real clock rate. The app runs it in real time from that number.
 
-### Registering in kPresetDrivers[]
+To let **Find ROMs** recognise the images, add their CRC-32 values to `knownSets()` in `RomFinder.cpp`. Never commit ROM images themselves.
 
-In `Application.cpp`, add one entry to `kPresetDrivers[]`:
+### Check it
 
-```cpp
-{ "my_machine",
-  [](Machine& m, const auto& roms) { return m.buildMyMachinePreset(roms); },
-  myMachineDisasmLabels   // std::unordered_map<uint16_t, std::string>, or {} for none
-},
-```
-
-That is the only change required outside of `Machine`. The File → Load Preset submenu, the ROM picker dialog, and session restore all discover your preset automatically.
-
-### Disasm labels
-
-`disasmLabels` is a `std::unordered_map<uint16_t, std::string>` of known addresses that appear as dim `; LABEL` annotations in the Disassembler panel. Add entries for ROM entry points, KERNAL jump table addresses, and important vectors. An empty map is fine.
+Build with `-DT8BM_BUILD_TESTS=ON`. `boot_shot` boots a machine without a window and saves its screen as a picture, and `unit_tests` covers the CPUs and chips. Add a test for anything your machine relies on.
 
 ---
 
@@ -354,9 +319,9 @@ That is the only change required outside of `Machine`. The File → Load Preset 
 
 - Devices are matched in **registration order** (index 0 first). The first entry whose `[start, end]` range covers the address wins.
 - Add your device **before** the catch-all RAM entry, or it will never be reached.
-- The CHAR_OUT debug port (`$F000`) is intercepted before the device list walk and is always available regardless of what is mounted at that address.
+- The CHAR_OUT debug port (`$F000`) exists only on a blank machine, where it is intercepted before the device list walk. Bundled machines have real hardware or RAM there.
 - Unmatched reads return `$FF` (open bus). Unmatched writes are silently dropped.
-- `Bus::clock()` ticks every device **not** in `noAutoClk_`. Fixed preset chips (VIC, SID, CIA) are added to `noAutoClk_` and clocked directly by `Machine::clock()` to avoid double-clocking. Dynamic devices you mount are clocked by `Bus::clock()` automatically.
+- `Bus::clock()` ticks every device **not** in `noAutoClk_`. Fixed preset chips (VIC, SID, CIA) are added to `noAutoClk_` and clocked directly by `Machine::tick()` to avoid double-clocking. Dynamic devices you mount are clocked by `Bus::clock()` automatically.
 
 ---
 

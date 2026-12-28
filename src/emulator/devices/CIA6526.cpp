@@ -531,7 +531,7 @@ void CIA6526::drawPanelContent() {
         ImGui::SameLine(120);
         bitLabel("START",   crb_ & CRB_START);
         bitLabel("ONESHOT", crb_ & CRB_ONESHOT);
-        bitLabel((crb_ & CRB_INMODE) ? "cnt:TA" : "cnt:ϕ2", true);
+        bitLabel((crb_ & CRB_INMODE) ? "cnt:TA" : "cnt:phi2", true);
         ImGui::NewLine();
         if (ImGui::SmallButton("Fire Now##tb")) timerBUnderflow();
     }

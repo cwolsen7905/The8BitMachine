@@ -177,16 +177,25 @@ void loadFonts(const char* basePath, float dpiScale) {
     const float uiPx   = 15.0f * dpiScale;
     const float monoPx = 14.0f * dpiScale;
 
-    auto load = [&](const char* file, float px) -> ImFont* {
+    // Beyond Latin-1: dashes, quotes and ellipsis, arrows, and the two
+    // triangles used as markers. Anything else is drawn as "?".
+    static const ImWchar kRanges[]   = { 0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193,
+                                         0x25B6, 0x25B6, 0x25BC, 0x25BC, 0 };
+    static const ImWchar kTriangles[] = { 0x25B6, 0x25B6, 0x25BC, 0x25BC, 0 };
+
+    auto load = [&](const char* file, float px, const ImWchar* ranges = nullptr, bool merge = false) -> ImFont* {
         const fs::path p = dir / file;
         std::error_code ec;
         if (!fs::exists(p, ec)) return nullptr;
-        return io.Fonts->AddFontFromFileTTF(p.string().c_str(), px);
+        ImFontConfig cfg;
+        cfg.MergeMode = merge;
+        return io.Fonts->AddFontFromFileTTF(p.string().c_str(), px, &cfg, ranges ? ranges : kRanges);
     };
 
     g_fontUI     = load("ChakraPetch-Regular.ttf",  uiPx);
     g_fontUIBold = load("ChakraPetch-SemiBold.ttf", uiPx);
     g_fontMono   = load("IBMPlexMono-Regular.ttf",  monoPx);
+    if (g_fontMono) load("ChakraPetch-Regular.ttf", monoPx, kTriangles, true);   // Plex Mono has none
 
     if (!g_fontUI) {
         // Bundled fonts missing — fall back to the built-in bitmap font so

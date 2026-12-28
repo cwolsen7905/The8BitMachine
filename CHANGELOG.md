@@ -10,6 +10,17 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 ## [Unreleased]
 
 ### Added
+- **Three more machines**: Commodore VIC-20, Commodore PET (BASIC 2 or 4) and Apple II+
+- **Find ROMs**: choose a folder and every machine with a complete ROM set there is filled in. ROMs are recognised by content, not name
+- **Joystick** from the arrow keys and Option/Alt, or a game controller
+- **Run a `.prg`** on the C64, VIC-20 and PET from the File menu or by dropping it on the window
+- **Sound** for the VIC-20, the Apple speaker and the Spectrum beeper
+- **C64 sprites**, collisions, every bitmap and text mode, bad lines and video banks
+- **Apple** lo-res and colour hi-res, 80-column text, the language card and 128 KB of RAM on the IIe
+- **Scanlines** in the View menu
+- **Command-line launch**: `--machine`, `--view` and a file to mount or run
+- **Undocumented NMOS opcodes**, and the 65C02's RMB, SMB, BBR and BBS
+- **Tests**: `unit_tests` and a windowless `boot_shot`, built with `-DT8BM_BUILD_TESTS=ON`
 - **UI redesign, phase 1: theme and fonts** — new `ui::Theme` (`src/gui/ui/Theme.h/.cpp`) holds every colour the app uses and installs a dark theme into `ImGuiStyle`; `ui::setAccent()` switches the accent colour per machine (C64 light blue, Spectrum yellow, Apple II green, amber for custom builds) and is called from `rewirePeripherals()` and File → New Machine. Bundled fonts under `assets/fonts/` — Chakra Petch for UI text and IBM Plex Mono for registers, hex and disassembly — both SIL Open Font License 1.1 with their notices alongside; rasterised at the framebuffer scale so HiDPI stays crisp, falling back to ImGui's built-in font if the files are missing
 - **`ui::Widgets`** (`src/gui/ui/Widgets.h`) — shared helpers: one hex formatter (`hex8` / `hex16`), semantic text (`TextOk` / `TextWarn` / `TextErr` / `TextMuted`), `StatusText`, `SectionHeader`, `FlagBit` / `ModeBit` indicators, `StatusDot`, and `PushMono`. Every panel in `Application*.cpp` and every device `drawPanel()` (CIA, SID, VIC, Disk II) now draws through these instead of literal `ImVec4` colours; the disassembler, memory viewer, CPU state and terminal use the monospace face
 - **UI redesign, phase 2: shell** — new `src/gui/Application_Shell.cpp`. A **toolbar** under the menu bar shows the active machine (accent dot, name, CPU) and carries Power (F8), Run / Pause (F5 / F6, one button that flips with state), Step (F10), a speed combo, a Warp toggle on C64 machines, the keyboard-capture indicator, and a Fullscreen button. A **status bar** along the bottom shows effective MHz, cycle count, PC, run state and the mounted media; the stats text that used to sit in the menu bar is gone. The dock area now lives between the two bars (existing saved layouts reset once). **Fullscreen (F11 or Ctrl+Shift+F, also View → Fullscreen; macOS binds F11 to Show Desktop by default so Ctrl+Shift+F is the reliable key there)** switches to desktop fullscreen and draws only the screen, integer-scaled and centred; F11 again restores the chrome. **Keyboard capture now follows focus**: clicking the Screen panel captures, focusing any other panel releases, and **Ctrl+Shift+K** (also Emulator → Release Keyboard) releases explicitly — Escape now reaches the machine instead of releasing. Speed presets are one shared table used by both the toolbar and the Emulator → Speed menu
@@ -23,8 +34,24 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 - **Desk monitor controls moved above the bezel** and the chosen scale is clamped to the largest whole multiple that fits the window (sizes that don't fit are dimmed with a tooltip), so the controls can never be pushed off-screen; **View → Monitor Scale** offers the same choice from any mode
 - **UI redesign, phase 6: Machine pane** — the Command Center's Machine pane replaces the old Machine Designer window with two tabs. **Map**: the CPU picker; a to-scale 64 KB **address bar** (ROM amber, RAM grey, I/O blue, highest-priority entry on top, hover for range, click to select) beside the entry table, which keeps drag-to-reorder and click-to-edit addresses and now selects on click; and an **inspector** for the selected entry with chip type, range and size, bus priority, live status, the active-bank selector for a Switchable Region, and Move up / Move down / Remove. Contained devices collapse beneath. **Parts**: one list of everything mountable (the known chips, ROM file, Banked RAM, Switchable Region, Bank Controller) with the selected part's form beneath it, replacing the five stacked add-forms. Reset now asks for confirmation. The selected tab is persisted (`cc_machine_tab`)
 - **Command Center bottom row reworked** — the CPU pane becomes an always-visible two-line **register strip** under the top row, and the Chips and Log panes merge into **one wide tabbed pane** with Log first, then every chip and peripheral panel and the keyboard matrix. Tab labels are shortened ("VIC-IIe", "Drive 8", "Epyx") with the full name on hover, and tabs that do not fit collapse into a **More** menu so none are unreachable. The status bar shows the last log line so a breakpoint message is never missed while another tab is open
-- **UI redesign, phase 7: View → Reset Layout** restores the default Command Center splits, tabs and monitor scale. `docs/ui-redesign-plan.md` updated with implementation notes and session keys
-- **Design docs** — `docs/ui-redesign-plan.md` records the approved direction (one shell, Desk and Command Center modes, Machines launch screen, F11 fullscreen) and the nine implementation phases
+- **UI redesign, phase 7: View → Reset Layout** restores the default Command Center splits, tabs and monitor scale
+
+### Changed
+- Machines run in real time whatever the display's refresh rate, and speeds are multiples of the machine's own clock. Before, a 120 Hz display ran everything twice as fast
+- Pictures are drawn with each machine's real pixel shape
+- The memory view and disassembler no longer trigger side effects in the chips they look at
+- A bad or missing ROM is reported before the running machine is torn down
+
+### Fixed
+- **C64: 30719 BASIC bytes free instead of 38911**, because the debug port at `$F000` and misplaced RAM got in the way
+- **C64: writes above `$9FFF` with a ROM banked out landed in low memory**
+- **C64: warp load never worked for disks.** It hooked the KERNAL's tape routine
+- **C64: typed symbols came out wrong** on a modern keyboard
+- **C64: a missing file loaded the first program on the disk** instead of reporting an error; `LOAD"$",8` now lists the directory
+- **Interrupts**: IRQ is now a level and NMI an edge, as on the real chips
+- **Apple: no disk could load**, because of errors in the disk encoding table
+- **Spectrum** ran at the wrong speed
+- Dashes, arrows and markers that showed as `?`; text touching the edges of Command Center panes; the register strip showing 6502 registers for a Z80
 
 ## [0.35.0] - 2026-07-24
 
