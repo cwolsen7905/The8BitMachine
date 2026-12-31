@@ -14,7 +14,7 @@ Six machines are bundled: the **Commodore 64**, **VIC-20**, **Commodore PET**, *
 
 ---
 
-## Current State  (v0.35.0)
+## Current State  (v0.36.0)
 
 ### Machine Designer
 - **`IBusDevice` interface** — any chip or peripheral implements `reset()`, `clock()`, `read(offset)`, `write(offset, value)`, and `statusLine()` for the designer panel. Devices that expose an ImGui debug panel also implement the separate **`IHasPanel`** interface (`drawPanelContent()`), keeping UI knowledge out of the core device contract

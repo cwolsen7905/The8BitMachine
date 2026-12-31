@@ -140,6 +140,8 @@ static void testC64Memory() {
     CHECK(m->buildPreset("c64", c64Roms()).ok);
     Bus& bus = m->bus();
     CHECK_EQ(bus.read(0xA000), 0xBA);
+    CHECK_EQ(bus.read(0xD011) & 0x10, 0);                    // blank until the KERNAL turns the picture on
+    CHECK(std::make_unique<Machine>()->bus().read(0xD011) & 0x10);   // a custom machine shows one at once
     bus.write(0xA000, 0x11); bus.write(0xE000, 0x22); bus.write(0x8000, 0x33); bus.write(0xF533, 0x44);
     CHECK_EQ(bus.read(0xA000), 0xBA);                        // ROM still showing
     CHECK_EQ(bus.read(0x8000), 0x33);                        // empty cartridge slot is RAM
@@ -188,7 +190,7 @@ static void testVicII() {
     Bus& bus = m->bus();
     const int X0 = VIC6566::BORDER_X, Y0 = VIC6566::BORDER_Y;
     constexpr uint32_t kBlack = 0x000000, kWhite = 0xFFFFFF, kRed = 0x883932, kGreen = 0x55A049;
-    bus.write(0xD020, 0); bus.write(0xD021, 0); bus.write(0xD011, 0x1B); bus.write(0xD018, 0x14);
+    bus.write(0xD020, 0); bus.write(0xD021, 0); bus.write(0xD011, 0x1B); bus.write(0xD016, 0x08); bus.write(0xD018, 0x14);
     bus.write(0x0400, 1); bus.write(0xD800, 1);              // solid block, top left, white
     run(*m, 40000);
     CHECK_EQ(pixel(*m, X0, Y0), kWhite);                     // the first cell starts exactly at
@@ -374,6 +376,18 @@ static void testDiskII() {
         seen[sec] = true; ++good;
     }
     CHECK_EQ(good, 16);
+
+    // Switched off, the disk turns for about another second, unless it is
+    // switched on again. DOS waits a second per sector if it finds it stopped.
+    d.read(0x08);
+    for (int i = 0; i < 500'000; ++i) d.clock();
+    CHECK(d.activity()); CHECK(find(0x96));
+    d.read(0x09);
+    for (int i = 0; i < 1'500'000; ++i) d.clock();
+    CHECK(d.activity());
+    d.read(0x08);
+    for (int i = 0; i < 1'500'000; ++i) d.clock();
+    CHECK(!d.activity());
 }
 
 // ---------------------------------------------------------------------------

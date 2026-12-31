@@ -7,7 +7,7 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 
 ---
 
-## [Unreleased]
+## [0.36.0] - 2026-12-30
 
 ### Added
 - **Three more machines**: Commodore VIC-20, Commodore PET (BASIC 2 or 4) and Apple II+
@@ -45,11 +45,13 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 ### Fixed
 - **C64: 30719 BASIC bytes free instead of 38911**, because the debug port at `$F000` and misplaced RAM got in the way
 - **C64: writes above `$9FFF` with a ROM banked out landed in low memory**
+- **C64: a screen full of characters for two seconds at power-on**; it is blank, as on the real machine
 - **C64: warp load never worked for disks.** It hooked the KERNAL's tape routine
 - **C64: typed symbols came out wrong** on a modern keyboard
 - **C64: a missing file loaded the first program on the disk** instead of reporting an error; `LOAD"$",8` now lists the directory
 - **Interrupts**: IRQ is now a level and NMI an edge, as on the real chips
 - **Apple: no disk could load**, because of errors in the disk encoding table
+- **Apple: DOS 3.3 disks took a second to load each sector.** The drive now keeps turning for a second after it is switched off, as the real one does
 - **Spectrum** ran at the wrong speed
 - **Designer: removing a chip could freeze or crash the app** when the chip was holding the CPU or another part still used it
 - **A damaged config or session file ended the app**; it now reports the problem
