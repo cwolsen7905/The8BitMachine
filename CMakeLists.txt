@@ -311,5 +311,8 @@ if(T8BM_BUILD_TESTS)
     target_link_libraries(boot_shot PRIVATE t8bm_core)
     add_executable(unit_tests tests/unit_tests.cpp)
     target_link_libraries(unit_tests PRIVATE t8bm_core)
+    # These have a plain main(); without this, SDL.h renames it on Windows.
+    target_compile_definitions(boot_shot  PRIVATE SDL_MAIN_HANDLED)
+    target_compile_definitions(unit_tests PRIVATE SDL_MAIN_HANDLED)
     add_test(NAME unit_tests COMMAND unit_tests)
 endif()
