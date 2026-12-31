@@ -1,12 +1,15 @@
 {
-  "version": 1,
+  "version": 2,
   "preset_type": "apple2e",
   "name": "Apple IIe",
-  "description": "WDC 65C02 @ 1 MHz · Text/Hi-Res Video · 48 KB RAM · 16 KB ROM\nProvide a 16 KB ROM image covering $C000-$FFFF.",
+  "description": "WDC 65C02 at 1 MHz · 40/80-column text, lo-res and hi-res colour · 128 KB RAM · Disk II",
   "cpu": "WDC 65C02",
-  "cycles_per_frame": 17030,
   "key_matrix_transpose": false,
   "roms": [
-    { "key": "rom", "label": "ROM", "description": "16 KB Apple IIe ROM image ($C000-$FFFF)" }
+    {
+      "key": "rom",
+      "label": "ROM",
+      "description": "16 KB ROM ($C000-$FFFF), or 32 KB with the Disk II boot ROM"
+    }
   ]
 }

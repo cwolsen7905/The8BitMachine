@@ -4,7 +4,10 @@
 #include "emulator/devices/SID6581.h"
 #include "emulator/devices/VIC6566.h"
 #include "gui/FileDialog.h"
+#include "gui/ui/Theme.h"
+#include "gui/ui/Widgets.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -20,10 +23,13 @@
 #  include <SDL_opengl.h>
 #endif
 
+#include <algorithm>
+#include <cctype>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 
-static constexpr const char* kAppVersion = "v0.32.0";
+static constexpr const char* kAppVersion = T8BM_VERSION;   // from CMake
 
 // ---------------------------------------------------------------------------
 // Construction / destruction
@@ -35,7 +41,7 @@ Application::Application() {
     memEditor_.UserData = this;
 
     memEditor_.ReadFn = [](const ImU8* /*mem*/, size_t off, void* ud) -> ImU8 {
-        return static_cast<Application*>(ud)->machine_.bus().read(static_cast<uint16_t>(off));
+        return static_cast<Application*>(ud)->machine_.bus().peek(static_cast<uint16_t>(off));
     };
     memEditor_.WriteFn = [](ImU8* /*mem*/, size_t off, ImU8 d, void* ud) {
         static_cast<Application*>(ud)->machine_.bus().write(static_cast<uint16_t>(off), d);
@@ -43,7 +49,7 @@ Application::Application() {
     memEditor_.BgColorFn = [](const ImU8* /*mem*/, size_t off, void* ud) -> ImU32 {
         auto* app = static_cast<Application*>(ud);
         const uint16_t addr = static_cast<uint16_t>(off);
-        if (addr == app->machine_.cpu().getPC()) return IM_COL32(255, 255, 50, 80);
+        if (addr == app->machine_.cpu().getPC()) return ui::u32(ui::theme().tintPc);
         return app->memRegionColors_[addr];
     };
 
@@ -62,6 +68,7 @@ Application::Application() {
 
 Application::~Application() {
     if (audioDevice_) SDL_CloseAudioDevice(audioDevice_);
+    if (controller_)  SDL_GameControllerClose(controller_);
     if (screenTex_) glDeleteTextures(1, &screenTex_);
 
     ImGui_ImplOpenGL3_Shutdown();
@@ -78,7 +85,7 @@ Application::~Application() {
 // ---------------------------------------------------------------------------
 
 bool Application::init() {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_AUDIO) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return false;
     }
@@ -112,6 +119,8 @@ bool Application::init() {
         }
     }
 
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+
     glContext_ = SDL_GL_CreateContext(window_);
     if (!glContext_) {
         std::fprintf(stderr, "SDL_GL_CreateContext: %s\n", SDL_GetError());
@@ -137,13 +146,18 @@ bool Application::init() {
     }
     io.IniFilename = imguiIniPath_.c_str();
 
-    ImGui::StyleColorsDark();
+    ui::applyTheme();
 
-    ImGuiStyle& style       = ImGui::GetStyle();
-    style.WindowRounding    = 4.0f;
-    style.FrameRounding     = 2.0f;
-    style.ScrollbarRounding = 2.0f;
-    style.TabRounding       = 2.0f;
+    // Bundled fonts, rasterised at the framebuffer scale so HiDPI stays crisp.
+    {
+        int winW = 1, fbW = 1;
+        SDL_GetWindowSize(window_, &winW, nullptr);
+        SDL_GL_GetDrawableSize(window_, &fbW, nullptr);
+        const float dpiScale = (winW > 0) ? float(fbW) / float(winW) : 1.0f;
+        char* base = SDL_GetBasePath();
+        ui::loadFonts(base ? base : "", dpiScale);
+        if (base) SDL_free(base);
+    }
 
     ImGui_ImplSDL2_InitForOpenGL(window_, glContext_);
     ImGui_ImplOpenGL3_Init("#version 330");
@@ -174,9 +188,6 @@ bool Application::init() {
         }
     });
 
-    machine_.setIRQCallback([this]() { machine_.cpu().irq(); });
-    machine_.setNMICallback([this]() { machine_.cpu().nmi(); });
-
     // --- SDL audio: mono float32 at 44100 Hz, 512-sample callback ---
     SDL_AudioSpec want{};
     want.freq     = 44100;
@@ -184,10 +195,13 @@ bool Application::init() {
     want.channels = 1;
     want.samples  = 512;
     want.callback = [](void* ud, Uint8* stream, int len) {
-        static_cast<SID6581*>(ud)->generateSamples(
-            reinterpret_cast<float*>(stream), len / sizeof(float), 44100.0f);
+        auto* m = static_cast<Machine*>(ud);
+        auto* out = reinterpret_cast<float*>(stream);
+        const int frames = len / int(sizeof(float));
+        m->sid().generateSamples(out, frames, AudioSink::kSampleRate);
+        m->audio().mixInto(out, frames);      // speaker, beeper, VIC-20 voices
     };
-    want.userdata = &machine_.sid();
+    want.userdata = &machine_;
 
     SDL_AudioSpec have{};
     audioDevice_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
@@ -199,7 +213,10 @@ bool Application::init() {
     emulatorReset();
     scanPresets();
 
-    // Restore last session if one was saved
+    // Restore last session if one was saved. The Machines screen is always
+    // the first thing shown; a restored machine appears on its card as
+    // "Running now" with a Back to machine button.
+    showMachines_ = true;
     {
         const std::string sessionPath = sessionFilePath();
         if (!sessionPath.empty()) {
@@ -210,12 +227,15 @@ bool Application::init() {
                     rewirePeripherals(result.presetType);
                 } else {
                     machine_.reset();
+                    rewirePeripherals("");
                 }
-                if (result.cyclesPerFrame > 0)
-                    cyclesPerFrame_ = result.cyclesPerFrame;
+                applySavedSpeed(result);
                 cycleCount_ = 0;
             }
-            loadUIState(sessionPath);
+            try { loadUIState(sessionPath); }
+            catch (const std::exception& e) {      // a damaged file must not stop the app
+                termPrint(std::string("[Session] Some settings were not restored: ") + e.what());
+            }
         }
     }
 
@@ -240,7 +260,7 @@ void Application::run() {
         ImGui::Render();
         const ImGuiIO& io = ImGui::GetIO();
         glViewport(0, 0, static_cast<int>(io.DisplaySize.x), static_cast<int>(io.DisplaySize.y));
-        glClearColor(0.08f, 0.08f, 0.08f, 1.0f);
+        { const ImVec4& bg = ui::theme().bg; glClearColor(bg.x, bg.y, bg.z, 1.0f); }
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window_);
@@ -266,21 +286,57 @@ void Application::processEvents() {
         if (e.type == SDL_QUIT)
             running_ = false;
 
+        if (e.type == SDL_DROPFILE && e.drop.file) {
+            handleDroppedFile(e.drop.file);
+            SDL_free(e.drop.file);
+        }
+
         if (e.type == SDL_WINDOWEVENT &&
             e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+        {
             machine_.clearKeys();
+            joyKeys_ = 0;
+        }
+
+        if (e.type == SDL_CONTROLLERDEVICEADDED && !controller_) {
+            controller_ = SDL_GameControllerOpen(e.cdevice.which);
+            if (controller_) {
+                termPrint(std::string("[Joystick] ") + SDL_GameControllerName(controller_) + " connected");
+                if (joyPort_ == 0 && machine_.joystickPorts() > 0) joyPort_ = machine_.joystickPorts();
+            }
+        }
+        if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller_ &&
+            e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller_))) {
+            SDL_GameControllerClose(controller_);
+            controller_ = nullptr;
+        }
 
         if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
             const SDL_Keycode sym     = e.key.keysym.sym;
             const bool        pressed = (e.type == SDL_KEYDOWN);
 
+            const Uint16 mod = e.key.keysym.mod;
+            const bool ctrlShift = (mod & KMOD_CTRL) && (mod & KMOD_SHIFT);
+
+            // Shell shortcuts — always available, never reach the machine.
+            // F11, or Ctrl+Shift+F on hosts where the OS owns F11 (macOS
+            // binds it to Show Desktop by default).
+            if (pressed && (sym == SDLK_F11 || (ctrlShift && sym == SDLK_f))) {
+                toggleFullscreen();
+                continue;
+            }
+            if (pressed && ctrlShift && sym == SDLK_k) {
+                releaseCaptureRequest_ = true;
+                machine_.clearKeys();
+                continue;
+            }
+
             // F5/F6 are also C64 keyboard keys — only fire emulator action
             // when keyboard is NOT captured so they aren't consumed twice.
             if (pressed && !keyboardCaptured_) {
                 switch (sym) {
-                    case SDLK_F5: emulatorRunning_ = true;  termPrint("[Emulator] Running..."); break;
-                    case SDLK_F6: emulatorRunning_ = false; termPrint("[Emulator] Paused.");
-                                  termPrint(machine_.cpu().stateString());                      break;
+                    case SDLK_F5: emulatorRun();   break;
+                    case SDLK_F6: emulatorPause(); break;
                     default: break;
                 }
             }
@@ -293,51 +349,99 @@ void Application::processEvents() {
                 }
             }
 
-            // Route to the active machine's keyboard matrix when screen has focus
+            // Route to the active machine's keyboard matrix while captured.
             if (keyboardCaptured_) {
-                if (sym == SDLK_ESCAPE) {
-                    if (pressed) { keyboardCaptured_ = false; machine_.clearKeys(); }
-                } else {
-                    machine_.keyEvent(sym, pressed);
+                if (joyPort_ != 0) {
+                    uint8_t bit = 0;
+                    switch (sym) {
+                        case SDLK_UP:    bit = 0x01; break;
+                        case SDLK_DOWN:  bit = 0x02; break;
+                        case SDLK_LEFT:  bit = 0x04; break;
+                        case SDLK_RIGHT: bit = 0x08; break;
+                        case SDLK_LALT: case SDLK_RALT: bit = 0x10; break;
+                        default: break;
+                    }
+                    if (bit) {
+                        if (pressed) joyKeys_ |= bit; else joyKeys_ &= uint8_t(~bit);
+                        continue;
+                    }
                 }
+                machine_.keyEvent(sym, pressed);
             }
         }
     }
 
-    if (emulatorRunning_) {
-        ICPU& cpu = machine_.cpu();
-        watchpointHit_ = false;
-        for (int i = 0; i < cyclesPerFrame_; ++i) {
-            machine_.clock();
-            cpu.clock();
-            drive1541_.clock();
-            machine_.cia2().updateIECInputBits();
-            ++cycleCount_;
+    sendJoystick();
+    runForElapsedTime();
+    if (!pendingProgram_.empty() && double(cycleCount_) >= machine_.clockHz() * 3.5)
+        runProgram(std::string(pendingProgram_));
+}
 
-            if (watchpointHit_) {
-                emulatorRunning_ = false;
-                std::ostringstream msg;
-                msg << "[Watchpoint] $" << std::uppercase << std::hex
-                    << std::setfill('0') << std::setw(4) << (unsigned)watchpointHitAddr_
-                    << (watchpointHitWrite_ ? " WRITE" : " READ");
-                termPrint(msg.str());
-                termPrint(cpu.stateString());
-                watchpointHit_ = false;
-                break;
-            }
-
-            if (cpu.complete() && !breakpoints_.empty()
-                    && breakpoints_.count(cpu.getPC())) {
-                emulatorRunning_ = false;
-                std::ostringstream bpMsg;
-                bpMsg << "[Break] $" << std::uppercase << std::hex
-                      << std::setfill('0') << std::setw(4) << (unsigned)cpu.getPC();
-                termPrint(bpMsg.str());
-                termPrint(cpu.stateString());
-                break;
-            }
-        }
+bool Application::stepMachine() {
+    const bool ran = machine_.tick();
+    if (ran && activePresetType_ == "c64") {
+        // The drive answers bit for bit, so it moves with the CPU.
+        drive1541_.clock();
+        machine_.cia2().updateIECInputBits();
     }
+    ++cycleCount_;
+    return ran;
+}
+
+// Run the machine for as long as really passed since the last call, so its
+// speed doesn't depend on the display's refresh rate.
+void Application::runForElapsedTime() {
+    const Uint64 now = SDL_GetPerformanceCounter();
+    const double freq = double(SDL_GetPerformanceFrequency());
+    // After a stall (a file dialog, a sleeping laptop) carry on, don't catch up.
+    const double elapsed = std::min(double(now - lastTick_) / freq, 0.05);
+    lastTick_ = now;
+    if (!emulatorRunning_) { cycleDebt_ = 0.0; return; }
+
+    cycleDebt_ += elapsed * 60.0 * cyclesPerFrame_;
+    int cycles = int(cycleDebt_);
+    cycleDebt_ -= cycles;
+
+    ICPU& cpu = machine_.cpu();
+    watchpointHit_ = false;
+    auto stop = [&](const char* what, uint16_t addr, const char* suffix) {
+        emulatorRunning_ = false;
+        termPrint(std::string(what) + ui::hex16(addr) + suffix);
+        termPrint(cpu.stateString());
+    };
+    for (int i = 0; i < cycles; ++i) {
+        const bool ran = stepMachine();
+        if (watchpointHit_) {
+            watchpointHit_ = false;
+            stop("[Watchpoint] ", watchpointHitAddr_, watchpointHitWrite_ ? " WRITE" : " READ");
+            return;
+        }
+        if (ran && !breakpoints_.empty() && cpu.complete() && breakpoints_.count(cpu.getPC())) {
+            stop("[Break] ", cpu.getPC(), "");
+            return;
+        }
+        // A host too slow for this speed drops time instead of locking up.
+        if ((i & 0x3FFF) == 0x3FFF &&
+            double(SDL_GetPerformanceCounter() - now) / freq > 0.05) { cycleDebt_ = 0.0; return; }
+    }
+}
+
+void Application::sendJoystick() {
+    uint8_t bits = joyKeys_;
+    if (controller_) {
+        auto btn  = [&](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(controller_, b) != 0; };
+        const int x = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTX);
+        const int y = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_LEFTY);
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_UP)    || y < -12000) bits |= 0x01;
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_DOWN)  || y >  12000) bits |= 0x02;
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_LEFT)  || x < -12000) bits |= 0x04;
+        if (btn(SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || x >  12000) bits |= 0x08;
+        if (btn(SDL_CONTROLLER_BUTTON_A) || btn(SDL_CONTROLLER_BUTTON_B)) bits |= 0x10;
+    }
+    if (joyPort_ == 0) bits = 0;
+    if (bits == joySent_) return;
+    joySent_ = bits;
+    machine_.setJoystick(joyPort_ == 0 ? 1 : joyPort_, bits);
 }
 
 // ---------------------------------------------------------------------------
@@ -345,43 +449,30 @@ void Application::processEvents() {
 // ---------------------------------------------------------------------------
 
 void Application::render() {
-    ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(),
-                                 ImGuiDockNodeFlags_PassthruCentralNode);
+    if (fullscreen_) {
+        drawFullscreenScreen();
+        drawModals();
+        return;
+    }
+
     drawMenuBar();
-    if (showScreen_)   drawScreen();
-    if (showTerminal_) drawTerminal();
-    if (showCpuState_) drawCpuState();
-    if (showDisasm_)       drawDisassembler();
-    if (showBreakpoints_)  drawBreakpoints();
-    if (showWatchpoints_)  drawWatchpoints();
-    if (showMemView_)      drawMemoryViewer();
-    if (showDesigner_) drawMachineDesigner();
+    drawToolbar();
+    drawStatusBar();
+    if (showMachines_) {
+        drawMachines();
+        if (showPresetDialog_) drawPresetDialog();
+        drawModals();
+        return;
+    }
+    if (uiMode_ == UIMode::Desk) {
+        drawDesk();
+        if (showPresetDialog_) drawPresetDialog();
+        drawModals();
+        return;
+    }
+    drawCommandCenter();
     if (showPresetDialog_) drawPresetDialog();
     drawModals();
-
-    // Per-device panels — uses panelDevices() so fixed chips are found even
-    // when they are not direct bus entries (e.g. inside C64IOSpace).
-    for (const auto& entry : machine_.panelDevices()) {
-        auto it = devicePanelVisible_.find(entry.device);
-        if (it == devicePanelVisible_.end() || !it->second) continue;
-        bool open = true;
-        entry.panel->drawPanel(entry.label.c_str(), &open);
-        // Keyboard matrix injected as a collapsible section in the owning device panel.
-        if (entry.device == &machine_.cia1())
-            injectC64KeyMatrix(entry.label.c_str(), &open);
-        else if (entry.device == &machine_.ula())
-            injectSpectrumKeyMatrix(entry.label.c_str(), &open);
-        if (!open) devicePanelVisible_[entry.device] = false;
-    }
-
-    // Peripheral panels
-    for (IPeripheral* p : peripherals_) {
-        auto* hp = dynamic_cast<IHasPanel*>(p);
-        if (!hp) continue;
-        bool& vis = peripheralPanelVisible_[p];
-        if (!vis) continue;
-        hp->drawPanel(p->peripheralName(), &vis);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -395,39 +486,31 @@ void Application::drawMenuBar() {
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("New Machine")) {
             confirm("Start a new machine? The current address map and CPU "
-                    "state will be cleared.", [this] {
-                emulatorRunning_ = false;
-                machine_.resetAddressMap();
-                machine_.reset();
-                screenTexW_ = 0; screenTexH_ = 0;
-                disasmLabels_.clear();
-                disasmLabels_[Bus::CHAR_OUT_ADDR] = "CHAR_OUT";
-                disasmViewAddr_  = 0x0000;
-                allowRomEdit_    = false;
-                memColorsDirty_  = true;
-            });
+                    "state will be cleared.", [this] { newMachine(); });
         }
 
         ImGui::Separator();
 
-        if (ImGui::MenuItem("Load ROM...", "Ctrl+O"))
+        const bool commodore = activePresetType_ == "c64" || activePresetType_ == "vic20"
+                            || activePresetType_ == "pet";
+        if (ImGui::MenuItem("Run Program (.prg)...", nullptr, false, commodore)) {
+            const std::string path = FileDialog::openFile("Run Program", { "prg", "PRG" });
+            if (!path.empty()) runProgram(path);
+        }
+        if (ImGui::MenuItem("Load ROM into Memory..."))
             loadRomDialog();
 
         ImGui::Separator();
 
+        if (ImGui::MenuItem("Machines...", nullptr, showMachines_))
+            showMachines_ = !showMachines_;
+        if (ImGui::MenuItem("Find ROMs in a Folder..."))
+            findRoms();
+
         if (ImGui::BeginMenu("Load Preset", !presets_.empty())) {
-            for (int pi = 0; pi < (int)presets_.size(); ++pi) {
-                if (ImGui::MenuItem(presets_[pi].name.c_str())) {
-                    activePresetIdx_    = pi;
-                    showPresetDialog_   = true;
-                    keyMatrixTranspose_ = presets_[pi].keyMatrixTranspose;
-                    presetMsg_.clear();
-                    // Pre-populate ROM path slots for this preset
-                    for (const auto& r : presets_[pi].roms)
-                        if (presetRomPaths_.find(r.key) == presetRomPaths_.end())
-                            presetRomPaths_[r.key] = "";
-                }
-            }
+            for (int pi = 0; pi < (int)presets_.size(); ++pi)
+                if (ImGui::MenuItem(presets_[pi].name.c_str()))
+                    openPresetSetup(pi);
             ImGui::EndMenu();
         }
 
@@ -448,15 +531,8 @@ void Application::drawMenuBar() {
 
     // Emulator ------------------------------------------------------------
     if (ImGui::BeginMenu("Emulator")) {
-        if (ImGui::MenuItem("Run",   "F5",  emulatorRunning_)) {
-            emulatorRunning_ = true;
-            termPrint("[Emulator] Running...");
-        }
-        if (ImGui::MenuItem("Pause", "F6", !emulatorRunning_)) {
-            emulatorRunning_ = false;
-            termPrint("[Emulator] Paused.");
-            termPrint(machine_.cpu().stateString());
-        }
+        if (ImGui::MenuItem("Run",   "F5",  emulatorRunning_))  emulatorRun();
+        if (ImGui::MenuItem("Pause", "F6", !emulatorRunning_))  emulatorPause();
         ImGui::Separator();
         if (ImGui::MenuItem("Step",  "F10")) emulatorStep();
         ImGui::Separator();
@@ -464,18 +540,17 @@ void Application::drawMenuBar() {
         ImGui::Separator();
 
         if (ImGui::BeginMenu("Speed")) {
-            struct { const char* label; int cycles; } presets[] = {
-                { "~60 kHz  (debug)",    1'000 },
-                { "~500 kHz",            8'333 },
-                { "~1 MHz",             16'667 },
-                { "~2 MHz  (real 8502)", 33'333 },
-            };
-            for (auto& p : presets) {
-                if (ImGui::MenuItem(p.label, nullptr,
-                                    cyclesPerFrame_ == p.cycles))
-                    cyclesPerFrame_ = p.cycles;
+            for (int i = 0; i < kSpeedPresetCount; ++i) {
+                const auto& p = kSpeedPresets[i];
+                if (ImGui::MenuItem(p.label, nullptr, cyclesPerFrame_ == cyclesFor(p)))
+                    cyclesPerFrame_ = cyclesFor(p);
             }
             ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Release Keyboard", "Ctrl+Shift+K", false, keyboardCaptured_)) {
+            releaseCaptureRequest_ = true;
+            machine_.clearKeys();
         }
 
         ImGui::EndMenu();
@@ -483,37 +558,32 @@ void Application::drawMenuBar() {
 
     // View ----------------------------------------------------------------
     if (ImGui::BeginMenu("View")) {
-        ImGui::MenuItem("Screen",      nullptr, &showScreen_);
-        ImGui::MenuItem("Terminal",    nullptr, &showTerminal_);
-        ImGui::MenuItem("CPU State",   nullptr, &showCpuState_);
-        ImGui::EndMenu();
-    }
-
-    // Machine -------------------------------------------------------------
-    if (ImGui::BeginMenu("Machine")) {
-        ImGui::MenuItem("Machine Designer", nullptr, &showDesigner_);
-
-        // Device panels — fixed chips + any designer-added devices with panels.
-        const auto panels = machine_.panelDevices();
-        if (!panels.empty()) ImGui::Separator();
-        for (const auto& entry : panels) {
-            bool& vis = devicePanelVisible_[entry.device];
-            ImGui::MenuItem(entry.label.c_str(), nullptr, &vis);
+        if (ImGui::MenuItem("Machines", nullptr, showMachines_)) showMachines_ = !showMachines_;
+        if (ImGui::MenuItem("Desk", nullptr, uiMode_ == UIMode::Desk && !showMachines_)) {
+            uiMode_ = UIMode::Desk; showMachines_ = false;
         }
-
+        if (ImGui::MenuItem("Command Center", nullptr, uiMode_ == UIMode::CommandCenter && !showMachines_)) {
+            uiMode_ = UIMode::CommandCenter; showMachines_ = false;
+        }
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Monitor Scale")) {
+            const char* labels[] = { "Fit", "1x", "2x", "3x", "4x" };
+            for (int i = 0; i < 5; ++i)
+                if (ImGui::MenuItem(labels[i], nullptr, deskScale_ == i)) deskScale_ = i;
+            ImGui::EndMenu();
+        }
+        ImGui::MenuItem("Scanlines", nullptr, &scanlines_);
+        if (ImGui::MenuItem("Fullscreen", "F11 / Ctrl+Shift+F", fullscreen_)) toggleFullscreen();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Reset Layout")) {
+            ccSplitX_ = 0.74f; ccSplitY_ = 0.64f;
+            ccDebugTab_ = 0;   ccChipTab_ = 0;   ccMachineTab_ = 0;
+            deskScale_  = 0;
+        }
         ImGui::EndMenu();
     }
 
-    // Debug ---------------------------------------------------------------
     drawPeripheralsMenu();
-
-    if (ImGui::BeginMenu("Debug")) {
-        ImGui::MenuItem("Disassembler",    nullptr, &showDisasm_);
-        ImGui::MenuItem("Breakpoints",     nullptr, &showBreakpoints_);
-        ImGui::MenuItem("Watchpoints",     nullptr, &showWatchpoints_);
-        ImGui::MenuItem("Memory Viewer",   nullptr, &showMemView_);
-        ImGui::EndMenu();
-    }
 
     // Help ----------------------------------------------------------------
     if (ImGui::BeginMenu("Help")) {
@@ -529,14 +599,6 @@ void Application::drawMenuBar() {
         ImGui::EndMenu();
     }
 
-    ImGui::Separator();
-    const double effMHz = (cyclesPerFrame_ * 60.0) / 1'000'000.0;
-    ImGui::TextDisabled("  Cycles: %llu   PC: $%04X   %.2f MHz   %s",
-        (unsigned long long)cycleCount_,
-        (unsigned)machine_.cpu().getPC(),
-        effMHz,
-        emulatorRunning_ ? "RUNNING" : "PAUSED");
-
     ImGui::EndMainMenuBar();
 }
 
@@ -544,21 +606,8 @@ void Application::drawMenuBar() {
 // Screen panel
 // ---------------------------------------------------------------------------
 
-void Application::drawScreen() {
+void Application::updateScreenTexture() {
     auto info = machine_.screenInfo();
-
-    // Enforce a minimum window size of 1× native resolution so the image
-    // always fits without a scrollbar.
-    {
-        const float titleH = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 2.0f;
-        const float minW   = info.width  > 0 ? float(info.width)  : 320.0f;
-        const float minH   = info.height > 0 ? float(info.height) : 200.0f;
-        ImGui::SetNextWindowSizeConstraints({ minW, minH + titleH }, { FLT_MAX, FLT_MAX });
-    }
-
-    ImGui::Begin("Screen", &showScreen_,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-
     if (info.pixels && info.width > 0 && info.height > 0) {
         // Recreate texture if screen dimensions changed (preset switch)
         if (info.width != screenTexW_ || info.height != screenTexH_) {
@@ -572,49 +621,76 @@ void Application::drawScreen() {
             screenTexW_ = info.width;
             screenTexH_ = info.height;
         }
-
-        // VIC has a dirty flag; ULA and others always upload every frame
-        VIC6566& vic = machine_.vic();
-        bool vicActive = (info.pixels == vic.framebuffer());
-        if (!vicActive || vic.frameDirty()) {
-            glBindTexture(GL_TEXTURE_2D, screenTex_);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-                            info.width, info.height,
-                            GL_RGBA, GL_UNSIGNED_BYTE, info.pixels);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            if (vicActive) vic.clearDirty();
-        }
+        glBindTexture(GL_TEXTURE_2D, screenTex_);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, info.width, info.height,
+                        GL_RGBA, GL_UNSIGNED_BYTE, info.pixels);
+        glBindTexture(GL_TEXTURE_2D, 0);
     }
+}
+
+ImVec2 Application::screenSize() const {
+    const auto info = machine_.screenInfo();
+    if (info.width <= 0 || info.height <= 0) return { 320.0f, 200.0f };
+    return { float(info.width) * info.aspect, float(info.height) };
+}
+
+// Darken the lower edge of every picture line, like the gaps between a CRT's
+// scan lines. Pointless when lines are under two pixels tall.
+void Application::drawScanlines(ImVec2 o, ImVec2 size) {
+    const int lines = machine_.screenInfo().height;
+    if (!scanlines_ || lines <= 0 || size.y / float(lines) < 2.0f) return;
+    const float h = size.y / float(lines);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < lines; ++i)
+        dl->AddRectFilled({ o.x, o.y + (float(i) + 0.68f) * h }, { o.x + size.x, o.y + float(i + 1) * h },
+                          IM_COL32(0, 0, 0, 85));
+}
+
+// Capture rule shared by the Desk glass and the Command Center screen pane:
+// clicking the screen image captures, clicking anywhere else releases, and
+// Ctrl+Shift+K releases explicitly. Call right after drawing the image.
+void Application::updateKeyboardCaptureFromImage() {
+    if (releaseCaptureRequest_) {
+        releaseCaptureRequest_ = false;
+        if (keyboardCaptured_) { keyboardCaptured_ = false; machine_.clearKeys(); }
+        return;
+    }
+    if (ImGui::IsItemClicked()) {
+        keyboardCaptured_ = true;
+    } else if (keyboardCaptured_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+               && !ImGui::IsItemHovered()) {
+        keyboardCaptured_ = false;
+        machine_.clearKeys();
+    }
+}
+
+void Application::drawScreenContent() {
+    updateScreenTexture();
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
-    float  w     = info.width  > 0 ? float(info.width)  : 1.0f;
-    float  h     = info.height > 0 ? float(info.height) : 1.0f;
+    const float w = screenSize().x, h = screenSize().y;
     float  scale = std::min(avail.x / w, avail.y / h);
     const ImVec2 sz{ w * scale, h * scale };
 
+    // Centre the image in the pane.
+    const ImVec2 c = ImGui::GetCursorPos();
+    ImGui::SetCursorPos({ c.x + (avail.x - sz.x) * 0.5f, c.y + (avail.y - sz.y) * 0.5f });
     ImGui::Image(static_cast<ImTextureID>(screenTex_), sz);
-
-    if (ImGui::IsItemClicked())
-        keyboardCaptured_ = true;
+    updateKeyboardCaptureFromImage();
+    drawScanlines(ImGui::GetItemRectMin(), sz);
 
     if (keyboardCaptured_) {
         const ImVec2 p0 = ImGui::GetItemRectMin();
         const ImVec2 p1 = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddRect(p0, p1, IM_COL32(0, 255, 80, 220), 0.0f, 0, 2.5f);
-        ImGui::TextColored({0.0f, 1.0f, 0.3f, 1.0f}, "KEYBOARD ACTIVE  (Esc to release)");
-    } else {
-        ImGui::TextDisabled("Click screen to capture keyboard");
+        ImGui::GetWindowDrawList()->AddRect(p0, p1, ui::u32(ui::theme().accent), 0.0f, 0, 2.0f);
     }
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // Terminal panel
 // ---------------------------------------------------------------------------
 
-void Application::drawTerminal() {
-    ImGui::Begin("Terminal", &showTerminal_);
+void Application::drawLogContent() {
 
     const float footerH = ImGui::GetStyle().ItemSpacing.y
                         + ImGui::GetFrameHeightWithSpacing();
@@ -622,9 +698,11 @@ void Application::drawTerminal() {
     ImGui::BeginChild("##output", { 0.0f, -footerH }, false,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 1.0f, 0.4f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::theme().ok);
+    ui::PushMono();
     for (const auto& line : termLines_)
         ImGui::TextUnformatted(line.c_str());
+    ImGui::PopFont();
     ImGui::PopStyleColor();
 
     if (termScrollToBottom_) {
@@ -645,23 +723,20 @@ void Application::drawTerminal() {
         std::memset(termInput_, 0, sizeof(termInput_));
         ImGui::SetKeyboardFocusHere(-1);
     }
-
-    ImGui::End();
 }
 
 // ---------------------------------------------------------------------------
 // CPU State panel
 // ---------------------------------------------------------------------------
 
-void Application::drawCpuState() {
-    ImGui::SetNextWindowSizeConstraints({ 200.0f, 180.0f }, { 400.0f, 500.0f });
-    ImGui::Begin("CPU State", &showCpuState_);
+void Application::drawCpuContent() {
 
     ICPU& cpu = machine_.cpu();
     const uint8_t p = cpu.regP();
 
     ImGui::TextUnformatted(cpu.cpuName());
     ImGui::Separator();
+    ui::PushMono();
 
     ImGui::Text("PC   $%04X", (unsigned)cpu.getPC());
     ImGui::Text("A    $%02X    (%3d)", (unsigned)cpu.regA(), (unsigned)cpu.regA());
@@ -671,11 +746,7 @@ void Application::drawCpuState() {
     ImGui::Text("P    $%02X", (unsigned)p);
     ImGui::Separator();
 
-    auto flagCell = [&](const char* name, bool set) {
-        if (set) ImGui::TextColored({ 0.0f, 1.0f, 0.4f, 1.0f }, "%s", name);
-        else     ImGui::TextDisabled("%s", name);
-        ImGui::SameLine(0.0f, 4.0f);
-    };
+    auto flagCell = [&](const char* name, bool set) { ui::FlagBit(name, set); };
 
     ImGui::TextUnformatted("Flags  ");
     ImGui::SameLine(0.0f, 0.0f);
@@ -690,9 +761,7 @@ void Application::drawCpuState() {
 
     ImGui::Separator();
     ImGui::Text("Cycles  %llu", (unsigned long long)cycleCount_);
-
-
-    ImGui::End();
+    ImGui::PopFont();
 }
 
 
@@ -766,13 +835,8 @@ void Application::drawModals() {
 void Application::emulatorStep() {
     emulatorRunning_ = false;
     ICPU& cpu = machine_.cpu();
-    do {
-        machine_.clock();
-        cpu.clock();
-        drive1541_.clock();
-        machine_.cia2().updateIECInputBits();
-        ++cycleCount_;
-    } while (!cpu.complete());
+    // No instruction, even with the video chip holding the CPU, takes this long.
+    for (int i = 0; i < 100'000 && (!stepMachine() || !cpu.complete()); ++i) {}
     termPrint(cpu.stateString());
 }
 
@@ -788,7 +852,8 @@ void Application::emulatorReset() {
     termPrint("Design your own 8-bit computer.");
     termPrint("Pick a CPU, add devices, wire the address space.");
     termPrint("");
-    termPrint("Default machine: MOS 8502 + CIA1 + CIA2 + 64 KB RAM");
+    termPrint((activeMachineName_.empty() ? std::string("Custom machine") : activeMachineName_)
+              + "  |  " + machine_.cpu().cpuName());
     termPrint("System reset.");
     termPrint(machine_.cpu().stateString());
     termPrint("");
@@ -867,7 +932,7 @@ void Application::loadRomDialog() {
     emulatorRunning_ = false;
     disasmViewAddr_  = loadAddr;
     disasmFollowPC_  = true;
-    showDisasm_      = true;
+    ccDebugTab_      = 0;   // show the disassembly
 
     const size_t slash     = path.find_last_of("/\\");
     const std::string filename = slash != std::string::npos ? path.substr(slash + 1) : path;
@@ -921,39 +986,35 @@ void Application::saveUIState(const std::string& path) {
     }
 
     json ui;
-    ui["show_screen"]      = showScreen_;
-    ui["show_terminal"]    = showTerminal_;
-    ui["show_cpu_state"]   = showCpuState_;
-    ui["show_disasm"]      = showDisasm_;
-    ui["show_mem_view"]    = showMemView_;
-    ui["show_breakpoints"] = showBreakpoints_;
-    ui["show_watchpoints"] = showWatchpoints_;
-    ui["show_designer"]    = showDesigner_;
     ui["disasm_follow_pc"] = disasmFollowPC_;
     ui["mem_follow_pc"]    = memViewFollowPC_;
     ui["allow_rom_edit"]   = allowRomEdit_;
 
-    json devPanels = json::object();
-    for (const auto& e : machine_.bus().devices()) {
-        auto it = devicePanelVisible_.find(e.device);
-        if (it != devicePanelVisible_.end())
-            devPanels[e.label] = it->second;
-    }
-    ui["device_panels"] = devPanels;
-
-    json periphPanels = json::object();
     json periphImages = json::object();
     for (auto* p : peripherals_) {
-        const std::string name = p->peripheralName();
-        auto it = peripheralPanelVisible_.find(p);
-        if (it != peripheralPanelVisible_.end())
-            periphPanels[name] = it->second;
         if (!p->mountedImage().empty())
-            periphImages[name] = p->mountedImage();
+            periphImages[p->peripheralName()] = p->mountedImage();
     }
-    ui["peripheral_panels"]  = periphPanels;
+    ui["cc_split_x"]     = ccSplitX_;
+    ui["cc_split_y"]     = ccSplitY_;
+    ui["cc_debug_tab"]   = ccDebugTab_;
+    ui["cc_machine_tab"] = ccMachineTab_;
     ui["peripheral_images"]  = periphImages;
     ui["drive1541_warp"]     = drive1541_.warpEnabled();
+
+    json presetRoms = json::object();
+    for (const auto& [type, roms] : romPathsByPreset_) {
+        json m = json::object();
+        for (const auto& [key, path] : roms)
+            if (!path.empty()) m[key] = path;
+        if (!m.empty()) presetRoms[type] = m;
+    }
+    ui["preset_roms"]    = presetRoms;
+    ui["ui_mode"]        = (uiMode_ == UIMode::Desk) ? "desk" : "command_center";
+    ui["desk_scale"]     = deskScale_;
+    ui["scanlines"]      = scanlines_;
+    ui["joystick_port"]  = joyPort_;
+    ui["recent_configs"] = recentConfigs_;
 
     json bpArray = json::array();
     for (uint16_t addr : breakpoints_)
@@ -987,33 +1048,32 @@ void Application::loadUIState(const std::string& path) {
     if (!root.contains("ui")) return;
     const json& ui = root["ui"];
 
-    showScreen_      = ui.value("show_screen",      showScreen_);
-    showTerminal_    = ui.value("show_terminal",     showTerminal_);
-    showCpuState_    = ui.value("show_cpu_state",    showCpuState_);
-    showDisasm_      = ui.value("show_disasm",       showDisasm_);
-    showMemView_     = ui.value("show_mem_view",     showMemView_);
-    showBreakpoints_ = ui.value("show_breakpoints",  showBreakpoints_);
-    showWatchpoints_ = ui.value("show_watchpoints",  showWatchpoints_);
-    showDesigner_    = ui.value("show_designer",     showDesigner_);
     disasmFollowPC_  = ui.value("disasm_follow_pc",  disasmFollowPC_);
     memViewFollowPC_ = ui.value("mem_follow_pc",     memViewFollowPC_);
     allowRomEdit_    = ui.value("allow_rom_edit",    allowRomEdit_);
 
-    if (ui.contains("device_panels") && ui["device_panels"].is_object()) {
-        for (const auto& e : machine_.bus().devices()) {
-            const auto& dp = ui["device_panels"];
-            if (dp.contains(e.label))
-                devicePanelVisible_[e.device] = dp[e.label].get<bool>();
-        }
+    uiMode_    = (ui.value("ui_mode", "desk") == "desk") ? UIMode::Desk : UIMode::CommandCenter;
+    deskScale_ = ui.value("desk_scale", deskScale_);
+    scanlines_ = ui.value("scanlines",  scanlines_);
+    joyPort_   = std::clamp(ui.value("joystick_port", joyPort_), 0, machine_.joystickPorts());
+
+    if (ui.contains("preset_roms") && ui["preset_roms"].is_object()) {
+        for (const auto& [type, roms] : ui["preset_roms"].items())
+            if (roms.is_object())
+                for (const auto& [key, path] : roms.items())
+                    if (path.is_string())
+                        romPathsByPreset_[type][key] = path.get<std::string>();
+    }
+    if (ui.contains("recent_configs") && ui["recent_configs"].is_array()) {
+        recentConfigs_.clear();
+        for (const auto& v : ui["recent_configs"])
+            if (v.is_string()) recentConfigs_.push_back(v.get<std::string>());
     }
 
-    if (ui.contains("peripheral_panels") && ui["peripheral_panels"].is_object()) {
-        const auto& pp = ui["peripheral_panels"];
-        for (auto* p : peripherals_) {
-            if (pp.contains(p->peripheralName()))
-                peripheralPanelVisible_[p] = pp[p->peripheralName()].get<bool>();
-        }
-    }
+    ccSplitX_   = ui.value("cc_split_x",   ccSplitX_);
+    ccSplitY_   = ui.value("cc_split_y",   ccSplitY_);
+    ccDebugTab_   = ui.value("cc_debug_tab",   ccDebugTab_);
+    ccMachineTab_ = ui.value("cc_machine_tab", ccMachineTab_);
 
     if (ui.contains("peripheral_images") && ui["peripheral_images"].is_object()) {
         const auto& pi = ui["peripheral_images"];
@@ -1034,6 +1094,7 @@ void Application::loadUIState(const std::string& path) {
 
     if (ui.value("drive1541_warp", false))
         drive1541_.setWarpEnabled(true);
+    armWarpLoad();
 
     if (ui.contains("breakpoints") && ui["breakpoints"].is_array()) {
         for (const auto& bp : ui["breakpoints"])
@@ -1062,156 +1123,201 @@ void Application::saveMachineConfigDialog() {
 
     const auto result = machine_.saveConfig(path, cyclesPerFrame_);
     termPrint(result.message);
+    if (result.ok) pushRecentConfig(path);
 }
 
 void Application::loadMachineConfigDialog() {
     const std::string path = FileDialog::openFile(
         "Load Machine Config", {"json"});
     if (path.empty()) return;
+    loadMachineConfig(path);
+}
 
+void Application::loadMachineConfig(const std::string& path) {
     const auto result = machine_.loadConfig(path);
     termPrint(result.message);
+    if (!result.ok) { showError(result.message); return; }
 
-    if (result.ok) {
-        if (result.hasPreset) {
-            // Preset configs rebuild the machine internally — no extra reset needed.
-            keyMatrixTranspose_ = result.keyMatrixTranspose;
-        } else {
-            machine_.reset();
-        }
-        if (result.cyclesPerFrame > 0)
-            cyclesPerFrame_ = result.cyclesPerFrame;
-        cycleCount_      = 0;
-        emulatorRunning_ = false;
-        termPrint(machine_.cpu().stateString());
+    if (result.hasPreset) {
+        // Preset configs rebuild the machine internally — no extra reset needed.
+        keyMatrixTranspose_ = result.keyMatrixTranspose;
+        screenTexW_ = screenTexH_ = 0;
+        rewirePeripherals(result.presetType);
+    } else {
+        machine_.reset();
+        rewirePeripherals("");
     }
+    applySavedSpeed(result);
+    cycleCount_      = 0;
+    emulatorRunning_ = false;
+    memColorsDirty_  = true;
+    termPrint(machine_.cpu().stateString());
+    pushRecentConfig(path);
+    showMachines_ = false;
+}
+
+void Application::newMachine() {
+    emulatorRunning_ = false;
+    machine_.resetAddressMap();
+    machine_.reset();
+    screenTexW_ = 0; screenTexH_ = 0;
+    disasmLabels_.clear();
+    disasmLabels_[Bus::CHAR_OUT_ADDR] = "CHAR_OUT";
+    disasmViewAddr_  = 0x0000;
+    allowRomEdit_    = false;
+    memColorsDirty_  = true;
+    cycleCount_      = 0;
+    cyclesPerFrame_  = normalCyclesPerFrame();
+    rewirePeripherals("");   // clears peripherals, name, sets custom accent
+    showMachines_    = false;
+}
+
+void Application::pushRecentConfig(const std::string& path) {
+    recentConfigs_.erase(
+        std::remove(recentConfigs_.begin(), recentConfigs_.end(), path),
+        recentConfigs_.end());
+    recentConfigs_.insert(recentConfigs_.begin(), path);
+    if (recentConfigs_.size() > 6) recentConfigs_.resize(6);
 }
 
 // ---------------------------------------------------------------------------
 // Peripherals menu
 // ---------------------------------------------------------------------------
 
-// C64 KERNAL zero-page locations used by the warp-load trap.
-namespace C64ZP {
-    constexpr uint16_t FN_LEN    = 0x00B7;  // current filename length
-    constexpr uint16_t FN_PTR_LO = 0x00BB;  // filename pointer (lo/hi)
-    constexpr uint16_t FN_PTR_HI = 0x00BC;
-    constexpr uint16_t STATUS    = 0x0090;  // I/O status byte ($04 = file not found)
-    constexpr uint16_t LOAD_LO   = 0x00AC;  // load start address (lo/hi)
-    constexpr uint16_t LOAD_HI   = 0x00AD;
-    constexpr uint16_t END_LO    = 0x00AE;  // load end address (lo/hi)
-    constexpr uint16_t END_HI    = 0x00AF;
+// Warp load works through the machine's KERNAL hook while a disk is in the
+// drive and the drive's warp switch is on.
+void Application::armWarpLoad() {
+    if (activePresetType_ == "c64" && drive1541_.warpEnabled() && !drive1541_.mountedImage().empty())
+        machine_.enableWarpLoad([this] { return drive1541_.warpLoadInto(machine_.ram()); });
+    else
+        machine_.disableWarpLoad();
 }
 
-// KERNAL ILOAD trap: read the requested filename from zero page, serve it from
-// the mounted image straight into RAM, and set the status bytes the KERNAL
-// expects so the caller sees a clean successful load.
-void Application::performWarpLoad() {
-    Memory& ram = machine_.ram();
-    uint8_t  fnLen = ram.read(C64ZP::FN_LEN);
-    uint16_t fnPtr = ram.read(C64ZP::FN_PTR_LO) |
-                     (uint16_t(ram.read(C64ZP::FN_PTR_HI)) << 8);
-
-    // Convert PETSCII filename to ASCII (same mapping as D64/T64).
-    std::string name;
-    for (int i = 0; i < fnLen; ++i) {
-        uint8_t c = ram.read(fnPtr + i);
-        if (c >= 0x41 && c <= 0x5A) c = c - 0x41 + 'a';
-        else if (c >= 0x61 && c <= 0x7A) c = c - 0x61 + 'A';
-        name += static_cast<char>(c);
+void Application::openFromCommandLine(int argc, char** argv) {
+    std::string file;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const std::string value = i + 1 < argc ? argv[i + 1] : "";
+        if (a == "--machine") {
+            ++i;
+            int found = -1;
+            for (int p = 0; p < (int)presets_.size(); ++p)
+                if (presets_[p].presetType == value) found = p;
+            if (found < 0)                             std::fprintf(stderr, "Unknown machine: %s\n", value.c_str());
+            else if (!presetRomsReady(presets_[found])) openPresetSetup(found);
+            else                                       powerOnPreset(found);
+        } else if (a == "--view") {
+            ++i;
+            uiMode_ = value == "command-center" ? UIMode::CommandCenter : UIMode::Desk;
+        } else if (a.rfind("-psn_", 0) == 0) {
+            // added by the macOS Finder
+        } else if (!a.empty() && a[0] != '-') {
+            file = a;
+        } else {
+            std::fprintf(stderr, "Unknown option: %s\n", a.c_str());
+        }
     }
+    if (!file.empty()) handleDroppedFile(file);
+}
 
-    auto data = drive1541_.loadFile(name);
-    if (data.size() < 3) {
-        ram.write(C64ZP::STATUS, 0x04);   // file not found
+// A program handed over while the machine is still starting waits for BASIC.
+void Application::runProgram(const std::string& path) {
+    if (double(cycleCount_) < machine_.clockHz() * 3.5) {
+        pendingProgram_ = path;
+        showMachines_   = false;
+        emulatorRun();
         return;
     }
-
-    uint16_t loadAddr = data[0] | (uint16_t(data[1]) << 8);
-    for (size_t i = 2; i < data.size(); ++i)
-        ram.write(loadAddr + static_cast<uint16_t>(i - 2), data[i]);
-    uint16_t endAddr = loadAddr + static_cast<uint16_t>(data.size() - 2);
-
-    ram.write(C64ZP::STATUS, 0x00);
-    ram.write(C64ZP::LOAD_LO, loadAddr & 0xFF);
-    ram.write(C64ZP::LOAD_HI, loadAddr >> 8);
-    ram.write(C64ZP::END_LO,  endAddr & 0xFF);
-    ram.write(C64ZP::END_HI,  endAddr >> 8);
-
-    char buf[5];
-    std::snprintf(buf, sizeof buf, "%04X", loadAddr);
-    termPrint(std::string("[Warp] Loaded \"") + name + "\" at $" + buf);
+    pendingProgram_.clear();
+    std::ifstream f(path, std::ios::binary);
+    const std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), {});
+    const auto r = data.empty() ? MachineConfigResult{ false, "Could not read " + path }
+                                : machine_.injectPrg(data);
+    termPrint("[Program] " + r.message);
+    if (!r.ok) { showError(r.message); return; }
+    showMachines_ = false;
+    emulatorRun();
 }
 
-// Mount a disk/tape image on a drive peripheral and (for the 1541) arm the
-// warp-load trap.
+// Configs from before v0.36 stored a fixed number of cycles per display frame
+// (and the wrong one for the Spectrum). Those values mean "normal speed".
+void Application::applySavedSpeed(const MachineConfigResult& r) {
+    const int c = r.cyclesPerFrame;
+    const bool oldDefault = c == 16'667 || c == 17'030 || c == 69'888;
+    cyclesPerFrame_ = (c <= 0 || (r.hasPreset && oldDefault)) ? normalCyclesPerFrame() : c;
+}
+
+// Mount media on any peripheral and (for the 1541) arm the warp-load trap.
 void Application::mountDriveImage(IPeripheral* p, const std::string& path) {
     if (!p->mount(path)) {
-        termPrint("[Drive] Mount failed: " + p->mountError());
-        showError("Failed to mount disk/tape image:\n" + p->mountError());
+        termPrint(std::string("[") + p->mediaKind() + "] Mount failed: " + p->mountError());
+        showError(std::string("Failed to mount on ") + p->peripheralName() + ":\n" + p->mountError());
         return;
     }
-    termPrint("[Drive] Mounted: " + path);
-    if (dynamic_cast<Drive1541*>(p)) {
-        machine_.warpLoadTrap().onActivate_ = [this]() { performWarpLoad(); };
-        if (drive1541_.warpEnabled()) machine_.enableWarpLoad();
+    termPrint(std::string("[") + p->mediaKind() + "] Mounted: " + path);
+    if (p == static_cast<IPeripheral*>(&drive1541_)) armWarpLoad();
+}
+
+void Application::ejectMedia(IPeripheral* p) {
+    p->eject();
+    termPrint(std::string("[") + p->mediaKind() + "] Ejected " + p->peripheralName());
+    if (p == static_cast<IPeripheral*>(&drive1541_)) armWarpLoad();
+}
+
+void Application::browseMedia(IPeripheral* p) {
+    std::vector<std::string> filters;
+    for (const auto& e : p->mediaExtensions()) {
+        filters.push_back(e);
+        std::string up = e;
+        for (auto& c : up) c = (char)std::toupper((unsigned char)c);
+        filters.push_back(up);
     }
+    const std::string path = FileDialog::openFile(
+        (std::string("Mount on ") + p->peripheralName()).c_str(), filters);
+    if (!path.empty()) mountDriveImage(p, path);
+}
+
+// A file dropped onto the window goes to the first peripheral that accepts
+// its extension.
+void Application::handleDroppedFile(const std::string& path) {
+    std::string ext;
+    const size_t dot = path.rfind('.');
+    if (dot != std::string::npos) ext = path.substr(dot + 1);
+    for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
+
+    if (ext == "prg") { runProgram(path); return; }
+
+    for (IPeripheral* p : peripherals_) {
+        for (const auto& e : p->mediaExtensions()) {
+            if (e == ext) { mountDriveImage(p, path); return; }
+        }
+    }
+    showError("Nothing on this machine takes ." + ext + " files.");
 }
 
 void Application::drawPeripheralEntry(IPeripheral* p) {
     ImGui::PushID(p);
 
-    // Panel toggle (if the peripheral has one)
-    if (dynamic_cast<IHasPanel*>(p)) {
-        bool& vis = peripheralPanelVisible_[p];
-        ImGui::MenuItem(p->peripheralName(), nullptr, &vis);
-    } else {
-        ImGui::TextDisabled("%s", p->peripheralName());
-    }
+    ImGui::TextDisabled("%s", p->peripheralName());
 
     // Mount / Eject sub-menu
     if (ImGui::BeginMenu("  Image")) {
         if (!p->mountedImage().empty()) {
             ImGui::TextDisabled("%s", p->mountedImage().c_str());
-            if (ImGui::MenuItem("Eject")) {
-                p->eject();
-                if (dynamic_cast<Drive1541*>(p)) {
-                    machine_.disableWarpLoad();
-                    machine_.warpLoadTrap().onActivate_ = nullptr;
-                }
-            }
+            if (ImGui::MenuItem("Eject")) ejectMedia(p);
         } else {
             ImGui::TextDisabled("(no image)");
         }
-
-        if (dynamic_cast<EpyxFastLoad*>(p)) {
-            if (ImGui::MenuItem("Mount .bin...")) {
-                std::string path = FileDialog::openFile("Epyx FastLoad ROM\0*.bin\0All files\0*.*\0");
-                if (!path.empty()) {
-                    if (!p->mount(path)) {
-                        termPrint("[Cart] Mount failed: " + p->mountError());
-                        showError("Failed to mount cartridge:\n" + p->mountError());
-                    } else {
-                        termPrint("[Cart] Mounted: " + path);
-                    }
-                }
-            }
-        } else {
-            if (ImGui::MenuItem("Mount .d64...")) {
-                std::string path = FileDialog::openFile("D64 disk image\0*.d64\0All files\0*.*\0");
-                if (!path.empty()) mountDriveImage(p, path);
-            }
-            if (ImGui::MenuItem("Mount .t64...")) {
-                std::string path = FileDialog::openFile("T64 tape image\0*.t64\0All files\0*.*\0");
-                if (!path.empty()) mountDriveImage(p, path);
-            }
-        }
+        std::string label = "Mount";
+        for (const auto& e : p->mediaExtensions()) label += " ." + e;
+        label += "...";
+        if (ImGui::MenuItem(label.c_str())) browseMedia(p);
         ImGui::EndMenu();
     }
 
     if (!p->mountError().empty()) {
         ImGui::SameLine();
-        ImGui::TextColored({ 1,0.3f,0.3f,1 }, "!");
+        ui::TextErr("!");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", p->mountError().c_str());
     }

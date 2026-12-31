@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "preset_type": "pet",
+  "name": "Commodore PET",
+  "description": "MOS 6502 at 1 MHz · 40-column green screen · 32 KB RAM\nTakes BASIC 2 or BASIC 4 ROMs; use a matching set.",
+  "cpu": "MOS 6502",
+  "key_matrix_transpose": false,
+  "roms": [
+    {
+      "key": "kernal",
+      "label": "KERNAL",
+      "description": "4 KB KERNAL ROM ($F000)"
+    },
+    {
+      "key": "basic",
+      "label": "BASIC",
+      "description": "8 KB BASIC 2 or 12 KB BASIC 4 ROM"
+    },
+    {
+      "key": "edit",
+      "label": "EDIT",
+      "description": "2 KB screen editor ROM ($E000), graphics keyboard, 40 columns"
+    },
+    {
+      "key": "char",
+      "label": "CHAR",
+      "description": "2 KB character ROM"
+    }
+  ]
+}

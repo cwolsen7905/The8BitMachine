@@ -70,7 +70,7 @@ jobs:
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         run: >
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DT8BM_BUILD_TESTS=ON
           "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
 
       # -----------------------------------------------------------------------
@@ -78,6 +78,11 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Build
         run: cmake --build build --config Release --parallel
+
+      # macOS and Linux run these on merge requests and by hand; Windows only here.
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: ctest --test-dir build -C Release --output-on-failure
 
       # -----------------------------------------------------------------------
       # Package
@@ -94,7 +99,7 @@ jobs:
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: zip -r "${{ env.ARTIFACT }}.zip" build/the-8-bit-machine.app
+        run: zip -ry "${{ env.ARTIFACT }}.zip" build/the-8-bit-machine.app
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -128,6 +133,48 @@ jobs:
             -Filter "*.dll" | Copy-Item -Destination dist/
 
           Compress-Archive -Path dist\* -DestinationPath "${{ env.ARTIFACT }}.zip"
+
+      # Starts the packaged app. The runner has no graphics card, so a copy of
+      # the package gets Mesa's software OpenGL; the zip above is not touched.
+      # Manual runs only: a tagged release doesn't depend on this download.
+      - name: Start the app (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          MESA: 26.3.3
+          MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA/mesa3d-$env:MESA-release-msvc.7z" -OutFile mesa.7z
+          if ((Get-FileHash mesa.7z -Algorithm SHA256).Hash -ne $env:MESA_SHA256) { throw 'Mesa checksum mismatch' }
+          7z x mesa.7z -omesa | Out-Null
+          Expand-Archive "${{ env.ARTIFACT }}.zip" -DestinationPath smoke
+          Copy-Item mesa\x64\*.dll smoke\
+
+          $app = Start-Process smoke\the-8-bit-machine.exe -WorkingDirectory smoke -PassThru `
+                   -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Start-Sleep -Seconds 15
+          Get-Content out.txt, err.txt
+          if ($app.HasExited) { throw "The app stopped by itself, exit code $($app.ExitCode)" }
+          $app.Refresh()
+          "Window: '$($app.MainWindowTitle)'  Responding: $($app.Responding)"
+
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $r = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size)
+          $bmp.Save("$PWD\windows-screen.png")
+
+          if (-not $app.MainWindowTitle -or -not $app.Responding) { throw 'No responding window' }
+          $app.Kill()
+
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        with:
+          name: windows-screen
+          path: windows-screen.png
+          if-no-files-found: ignore
 
       # -----------------------------------------------------------------------
       # Upload

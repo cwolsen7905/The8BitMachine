@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(the-8-bit-machine VERSION 0.35.0 LANGUAGES CXX)
+project(the-8-bit-machine VERSION 0.36.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -102,6 +102,11 @@ endif()
 set(SOURCES
     src/main.cpp
     src/gui/Application.cpp
+    src/gui/ui/Theme.cpp
+    src/gui/Application_Shell.cpp
+    src/gui/Application_Machines.cpp
+    src/gui/Application_Desk.cpp
+    src/gui/Application_CommandCenter.cpp
     src/gui/Application_Debugger.cpp
     src/gui/Application_Designer.cpp
     src/gui/Application_Presets.cpp
@@ -118,7 +123,12 @@ set(SOURCES
     src/emulator/devices/C64IOSpace.cpp
     src/emulator/devices/BankSelectPort.cpp
     src/emulator/devices/SwitchableRegion.cpp
-    src/emulator/devices/C64KeyMapper.cpp
+    src/emulator/devices/MatrixKeyMapper.cpp
+    src/emulator/devices/VIC6560.cpp
+    src/emulator/devices/VIA6522.cpp
+    src/emulator/devices/PIA6520.cpp
+    src/emulator/devices/PETVideo.cpp
+    src/emulator/devices/AppleIIMemory.cpp
     src/emulator/devices/CIA6526.cpp
     src/emulator/devices/D64Image.cpp
     src/emulator/devices/EpyxFastLoad.cpp
@@ -134,7 +144,7 @@ set(SOURCES
     src/emulator/devices/VIC6566.cpp
 )
 
-list(APPEND SOURCES src/gui/FileDialog.cpp)
+list(APPEND SOURCES src/gui/FileDialog.cpp src/gui/RomFinder.cpp)
 
 if(APPLE)
     add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${SOURCES})
@@ -142,8 +152,8 @@ if(APPLE)
         MACOSX_BUNDLE_INFO_PLIST           "${CMAKE_SOURCE_DIR}/Info.plist.in"
         MACOSX_BUNDLE_BUNDLE_NAME          "The 8-Bit Machine"
         MACOSX_BUNDLE_GUI_IDENTIFIER       "com.the8bitmachine.app"
-        MACOSX_BUNDLE_BUNDLE_VERSION       "0.35.0"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "0.35.0"
+        MACOSX_BUNDLE_BUNDLE_VERSION       "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     )
 elseif(WIN32)
     add_executable(${PROJECT_NAME} WIN32 ${SOURCES})
@@ -151,6 +161,7 @@ else()
     add_executable(${PROJECT_NAME} ${SOURCES})
 endif()
 target_include_directories(${PROJECT_NAME} PRIVATE src)
+target_compile_definitions(${PROJECT_NAME} PRIVATE T8BM_VERSION="v${PROJECT_VERSION}")
 target_link_libraries(${PROJECT_NAME} PRIVATE imgui_lib SDL2::SDL2main SDL2::SDL2 SDL2_image::SDL2_image OpenGL::GL nlohmann_json::nlohmann_json nfd)
 
 # Enable a useful warning set on our own sources only (vendored imgui/nfd build
@@ -268,3 +279,40 @@ endif()
 add_custom_target(roms DEPENDS ${ROM_PRGS}
     COMMENT "All ROMs assembled"
 )
+
+# ---------------------------------------------------------------------------
+# macOS: carry SDL and everything it needs inside the .app
+# ---------------------------------------------------------------------------
+if(APPLE)
+    option(T8BM_BUNDLE_LIBS "Copy the libraries the app uses into the .app" ON)
+    if(T8BM_BUNDLE_LIBS)
+        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                -DAPP=$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>
+                -DSDL2_LIB=$<TARGET_FILE:SDL2::SDL2>
+                -P ${CMAKE_SOURCE_DIR}/cmake/BundleMacLibs.cmake
+            COMMENT "Bundling libraries"
+            VERBATIM)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Headless tools and tests  (cmake -DT8BM_BUILD_TESTS=ON)
+# ---------------------------------------------------------------------------
+option(T8BM_BUILD_TESTS "Build the headless boot harness and unit tests" OFF)
+if(T8BM_BUILD_TESTS)
+    enable_testing()
+    set(CORE_SOURCES ${SOURCES})
+    list(FILTER CORE_SOURCES INCLUDE REGEX "src/emulator/|src/gui/ui/")
+    add_library(t8bm_core STATIC ${CORE_SOURCES})
+    target_include_directories(t8bm_core PUBLIC src)
+    target_link_libraries(t8bm_core PUBLIC imgui_lib SDL2::SDL2 OpenGL::GL nlohmann_json::nlohmann_json)
+    add_executable(boot_shot tests/boot_shot.cpp)
+    target_link_libraries(boot_shot PRIVATE t8bm_core)
+    add_executable(unit_tests tests/unit_tests.cpp)
+    target_link_libraries(unit_tests PRIVATE t8bm_core)
+    # These have a plain main(); without this, SDL.h renames it on Windows.
+    target_compile_definitions(boot_shot  PRIVATE SDL_MAIN_HANDLED)
+    target_compile_definitions(unit_tests PRIVATE SDL_MAIN_HANDLED)
+    add_test(NAME unit_tests COMMAND unit_tests)
+endif()

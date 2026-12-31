@@ -1,4 +1,6 @@
 #include "Drive1541.h"
+#include "emulator/devices/CBMText.h"
+#include "emulator/devices/Memory.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cctype>
@@ -83,15 +85,39 @@ void Drive1541::eject() {
 std::vector<uint8_t> Drive1541::loadFile(const std::string& name) {
     if (t64_.isLoaded()) {
         if (name == "*" || name.empty()) return t64_.firstPRG();
-        auto data = t64_.findPRG(name);
-        return data.empty() ? t64_.firstPRG() : data;
+        return t64_.findPRG(name);
     }
     if (image_.isLoaded()) {
         if (name == "*" || name.empty()) return image_.firstPRG();
-        auto data = image_.findPRG(name);
-        return data.empty() ? image_.firstPRG() : data;
+        if (name[0] == '$') return getDirectoryData();
+        return image_.findPRG(name);
     }
     return {};
+}
+
+bool Drive1541::warpLoadInto(Memory& ram) {
+    // KERNAL zero page: $B7 name length, $BB/$BC name, $B9 secondary address,
+    // $BA device, $C3/$C4 address given by the caller, $AE/$AF end of load.
+    std::string name;
+    const uint16_t ptr = uint16_t(ram.read(0xBB) | ram.read(0xBC) << 8);
+    for (int i = 0; i < ram.read(0xB7); ++i) {
+        const uint8_t c = ram.read(uint16_t(ptr + i));
+        name += cbm::petsciiToAscii(&c, 1);
+        if (c == 0x20) name += ' ';                  // the helper trims spaces
+    }
+    if (const size_t colon = name.find(':'); colon != std::string::npos) name.erase(0, colon + 1);
+
+    const auto data = loadFile(name);
+    if (data.size() < 3) return false;
+    const bool relocate = (ram.read(0xB9) & 0x0F) == 0;
+    uint16_t a = relocate ? uint16_t(ram.read(0xC3) | ram.read(0xC4) << 8)
+                          : uint16_t(data[0] | data[1] << 8);
+    for (size_t i = 2; i < data.size(); ++i) ram.write(a++, data[i]);
+    ram.write(0xAE, uint8_t(a));
+    ram.write(0xAF, uint8_t(a >> 8));
+    ram.write(0x90, 0x40);                            // end of file
+    logEvent("Warp load \"" + name + "\"");
+    return true;
 }
 
 void Drive1541::reset() {
@@ -710,9 +736,7 @@ void Drive1541::openChannel(int ch, const std::string& name) {
 // IHasPanel
 // ---------------------------------------------------------------------------
 
-void Drive1541::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 420.f, 320.f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
+void Drive1541::drawPanelContent() {
 
     ImGui::TextUnformatted(peripheralName_.c_str());
     ImGui::Separator();
@@ -808,6 +832,4 @@ void Drive1541::drawPanel(const char* title, bool* open) {
         ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_AllowTabInput);
 
     if (ImGui::Button("Clear log")) log_.clear();
-
-    ImGui::End();
 }

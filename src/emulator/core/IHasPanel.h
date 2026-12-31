@@ -3,14 +3,15 @@
 // ---------------------------------------------------------------------------
 // IHasPanel — optional interface for devices that expose an ImGui debug panel.
 //
-// Implement this alongside IBusDevice to opt a device into the Debug menu.
-// Devices that do not implement IHasPanel require no ImGui knowledge at all.
+// Implement this alongside IBusDevice to give a device a tab in the Command
+// Center's Chips pane. Devices that do not implement IHasPanel require no
+// ImGui knowledge at all.
 //
-// drawPanel() is called each frame while the panel is open.  title comes from
-// the bus entry label so two CIAs get distinct window titles.
+// drawPanelContent() draws the body only — no ImGui::Begin/End. The host
+// decides where it lives (a tab, a window) and supplies the title.
 // ---------------------------------------------------------------------------
 class IHasPanel {
 public:
     virtual ~IHasPanel() = default;
-    virtual void drawPanel(const char* title, bool* open) = 0;
+    virtual void drawPanelContent() = 0;
 };

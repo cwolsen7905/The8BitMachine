@@ -35,6 +35,7 @@ public:
     void        clock()      override {}   // each chip is clocked by Machine::clock()
 
     uint8_t read (uint16_t offset) const override;
+    uint8_t     peek (uint16_t offset) const override;
     void    write(uint16_t offset, uint8_t value) override;
     std::string statusLine() const override { return "VIC + SID + CIA1 + CIA2"; }
 

@@ -23,6 +23,12 @@ public:
     virtual void irq()                     = 0;
     virtual void nmi()                     = 0;
 
+    // Level-sensitive IRQ input, set by Machine every cycle from the chips
+    // that share the line. The CPU samples it between instructions, so a
+    // request that arrives while interrupts are masked is still there when
+    // they are enabled again. irq() above is a one-shot request for tests.
+    virtual void setIRQLine(bool asserted) = 0;
+
     virtual bool        complete()    const = 0;
     virtual uint16_t    getPC()       const = 0;
     virtual std::string stateString() const = 0;

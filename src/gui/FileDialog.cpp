@@ -34,6 +34,18 @@ std::string FileDialog::openFile(const char* /*title*/,
     return path;
 }
 
+std::string FileDialog::openFolder() {
+    NFD_Init();
+    nfdchar_t* outPath = nullptr;
+    std::string path;
+    if (NFD_PickFolderU8(&outPath, nullptr) == NFD_OKAY && outPath) {
+        path = outPath;
+        NFD_FreePathU8(outPath);
+    }
+    NFD_Quit();
+    return path;
+}
+
 std::string FileDialog::saveFile(const char* /*title*/,
                                  const std::string& defaultName,
                                  const std::vector<std::string>& filters)

@@ -1,13 +1,9 @@
 #include "emulator/devices/AppleIIVideo.h"
-#include "emulator/core/Bus.h"
+#include "emulator/devices/AppleIIIO.h"
+#include "emulator/devices/AppleIIMemory.h"
 #include <imgui.h>
-#include <cstring>
-#include <sstream>
 
-// ---------------------------------------------------------------------------
-// Embedded 7×8 character ROM — ASCII-indexed (0x00-0x7F).
-// Each byte is one pixel row (top→bottom); bit 6 = leftmost pixel.
-// ---------------------------------------------------------------------------
+// Embedded character set, ASCII order.
 const uint8_t AppleIIVideo::kFont[128][8] = {
     // 0x00-0x1F: control characters — displayed as blank
     {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0}, // 00-03
@@ -153,180 +149,144 @@ const uint8_t AppleIIVideo::kFont[128][8] = {
     {0x7F,0x41,0x7F,0x00,0x00,0x00,0x00,0x00},
 };
 
-// ---------------------------------------------------------------------------
-
-AppleIIVideo::AppleIIVideo() {
-    fb_.fill(0);
-}
+// The sixteen lo-res colours as an NTSC monitor shows them.
+static const uint8_t kColour[16][3] = {
+    {0x00,0x00,0x00}, {0xE3,0x1E,0x60}, {0x60,0x4E,0xBD}, {0xFF,0x44,0xFD},
+    {0x00,0xA3,0x60}, {0x9C,0x9C,0x9C}, {0x14,0xCF,0xFD}, {0xD0,0xC3,0xFF},
+    {0x60,0x72,0x03}, {0xFF,0x6A,0x3C}, {0x9C,0x9C,0x9C}, {0xFF,0xA0,0xD0},
+    {0x14,0xF5,0x3C}, {0xD0,0xDD,0x8D}, {0x72,0xFF,0xD0}, {0xFF,0xFF,0xFF},
+};
 
 void AppleIIVideo::reset() {
-    textMode_   = true;
-    page2_      = false;
-    hiRes_      = false;
-    mixed_      = false;
-    clockCnt_   = 0;
-    frameCount_ = 0;
-    flashState_ = false;
-    dirty_      = false;
+    cycle_ = line_ = frame_ = 0;
     fb_.fill(0);
 }
 
-// ============================================================================
-// clock — one cycle per call
-// ============================================================================
-
 void AppleIIVideo::clock() {
-    if (++clockCnt_ >= kCyclesPerFrame) {
-        clockCnt_ = 0;
-        ++frameCount_;
-        if ((frameCount_ & 0x1F) == 0) flashState_ = !flashState_;
-        renderFrame();
-        dirty_ = true;
+    if (++cycle_ < 65) return;
+    cycle_ = 0;
+    if (line_ < HEIGHT && io_ && mem_) drawLine(line_);
+    if (++line_ >= 262) { line_ = 0; ++frame_; }
+    if (io_) io_->setVBlank(line_ >= HEIGHT);
+}
+
+void AppleIIVideo::dot(int x, int y, int c) {
+    uint8_t* p = &fb_[(y * WIDTH + x) * 4];
+    p[3] = 0xFF;
+    if (monitor_ == Monitor::Colour) {
+        p[0] = kColour[c][0]; p[1] = kColour[c][1]; p[2] = kColour[c][2];
+        return;
+    }
+    // Monochrome tubes show brightness only.
+    const int lum = (kColour[c][0] * 77 + kColour[c][1] * 150 + kColour[c][2] * 29) >> 8;
+    if (monitor_ == Monitor::Green) { p[0] = uint8_t(lum / 5); p[1] = uint8_t(lum); p[2] = uint8_t(lum / 5); }
+    else                            { p[0] = uint8_t(lum); p[1] = uint8_t(lum * 11 / 16); p[2] = 0; }
+}
+
+void AppleIIVideo::drawLine(int y) {
+    const AppleIISwitches& sw = io_->switches();
+    if (sw.text || (sw.mixed && y >= 160)) drawText(y, sw.col80);
+    else if (sw.hires)                     drawHiRes(y);
+    else                                   drawLoRes(y);
+}
+
+// Screen codes: $00-$3F inverse, $40-$7F flashing, $80-$FF normal. The IIe's
+// alternate set replaces flashing with more inverse characters.
+uint8_t AppleIIVideo::glyphRow(uint8_t ch, int row, bool& invert) const {
+    uint8_t c = ch & 0x7F;
+    invert = false;
+    if (ch < 0x80) {
+        const bool alt = io_->isIIe() && io_->switches().altChar;
+        if (ch < 0x40)  invert = true;
+        else if (alt)   invert = true;
+        else            invert = (frame_ >> 4) & 1;
+        if (!alt || ch < 0x40) c = uint8_t((ch & 0x3F) < 0x20 ? (ch & 0x3F) + 0x40 : (ch & 0x3F));
+    } else if (c < 0x20) {
+        c += 0x40;
+    } else if (c >= 0x60 && !io_->isIIe()) {
+        c -= 0x40;                       // the II+ has no lower case
+    }
+    return kFont[c][row];
+}
+
+static uint16_t textRow(int row) { return uint16_t((row >> 3) * 40 + (row & 7) * 128); }
+
+void AppleIIVideo::drawText(int y, bool col80) {
+    const AppleIISwitches& sw = io_->switches();
+    const uint16_t base = uint16_t((sw.page2 && !sw.store80 ? 0x800 : 0x400) + textRow(y >> 3));
+    int x = 0;
+    auto cell = [&](uint8_t ch, int dots) {
+        bool inv;
+        const uint8_t bits = glyphRow(ch, y & 7, inv);
+        for (int b = 6; b >= 0; --b)
+            for (int d = 0; d < dots; ++d)
+                dot(x++, y, (((bits >> b) & 1) != 0) != inv ? 15 : 0);
+    };
+    for (int c = 0; c < 40; ++c) {
+        const uint16_t a = uint16_t(base + c);
+        if (col80) { cell(mem_->auxByte(a), 1); cell(mem_->mainByte(a), 1); }
+        else       { cell(mem_->mainByte(a), 2); }
     }
 }
 
-// ============================================================================
-// fillRect
-// ============================================================================
-
-void AppleIIVideo::fillRect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
-    for (int py = y; py < y + h && py < HEIGHT; ++py) {
-        for (int px = x; px < x + w && px < WIDTH; ++px) {
-            uint8_t* p = &fb_[(py * WIDTH + px) * 4];
-            p[0] = r; p[1] = g; p[2] = b; p[3] = 0xFF;
-        }
+void AppleIIVideo::drawLoRes(int y) {
+    const AppleIISwitches& sw = io_->switches();
+    const uint16_t base = uint16_t((sw.page2 && !sw.store80 ? 0x800 : 0x400) + textRow(y >> 3));
+    for (int c = 0; c < 40; ++c) {
+        const uint8_t v = mem_->mainByte(uint16_t(base + c));
+        const int colour = (y & 4) ? v >> 4 : v & 0x0F;
+        for (int d = 0; d < 14; ++d) dot(c * 14 + d, y, colour);
     }
 }
 
-// ============================================================================
-// putChar — draw character ch at text column col, row in the framebuffer.
-// Screen byte interpretation:
-//   $00-$3F: inverse video (bg/fg swapped)
-//   $40-$7F: flash (treated as normal on IIe)
-//   $80-$FF: normal video
-// Character index = screen_byte & 0x7F (maps directly to ASCII for $80-$FF).
-// ---------------------------------------------------------------------------
-void AppleIIVideo::putChar(int col, int row, uint8_t ch) {
-    const bool inverse = (ch < 0x40);
-    const bool flash   = (ch >= 0x40 && ch < 0x80);
-    const uint8_t charIdx = ch & 0x7F;
-
-    const uint8_t fgR = (inverse || (flash && flashState_)) ? kBgR : kFgR;
-    const uint8_t fgG = (inverse || (flash && flashState_)) ? kBgG : kFgG;
-    const uint8_t fgB = (inverse || (flash && flashState_)) ? kBgB : kFgB;
-    const uint8_t bgR = (inverse || (flash && flashState_)) ? kFgR : kBgR;
-    const uint8_t bgG = (inverse || (flash && flashState_)) ? kFgG : kBgG;
-    const uint8_t bgB = (inverse || (flash && flashState_)) ? kFgB : kBgB;
-
-    const int px0 = col * 7;
-    const int py0 = row * 8;
-
-    for (int scanRow = 0; scanRow < 8; ++scanRow) {
-        const uint8_t bits = kFont[charIdx & 0x7F][scanRow];
-        for (int bit = 0; bit < 7; ++bit) {
-            const bool lit = (bits >> (6 - bit)) & 1;
-            uint8_t* p = &fb_[((py0 + scanRow) * WIDTH + px0 + bit) * 4];
-            p[0] = lit ? fgR : bgR;
-            p[1] = lit ? fgG : bgG;
-            p[2] = lit ? fgB : bgB;
-            p[3] = 0xFF;
+// Two lit pixels side by side are white. A lone one takes its colour from its
+// column and from the top bit of its byte, which shifts the byte half a pixel.
+void AppleIIVideo::drawHiRes(int y) {
+    const AppleIISwitches& sw = io_->switches();
+    const uint16_t base = uint16_t((sw.page2 && !sw.store80 ? 0x4000 : 0x2000)
+        + (y >> 6) * 40 + ((y >> 3) & 7) * 128 + (y & 7) * 1024);
+    bool lit[282] = {};
+    bool high[282] = {};
+    for (int c = 0; c < 40; ++c) {
+        const uint8_t v = mem_->mainByte(uint16_t(base + c));
+        for (int b = 0; b < 7; ++b) {
+            lit [1 + c * 7 + b] = (v >> b) & 1;
+            high[1 + c * 7 + b] = v & 0x80;
         }
+    }
+    static constexpr int kLone[2][2] = { { 3, 12 }, { 6, 9 } };   // violet, green; blue, orange
+    for (int x = 0; x < 280; ++x) {
+        const int i = x + 1;
+        int colour = 0;
+        if (lit[i])
+            colour = (lit[i - 1] || lit[i + 1]) ? 15 : kLone[high[i]][x & 1];
+        else if (monitor_ == Monitor::Colour && lit[i - 1] && lit[i + 1])
+            colour = kLone[high[i - 1]][(x - 1) & 1];    // colour bleeds across the gap
+        dot(x * 2, y, colour);
+        dot(x * 2 + 1, y, colour);
     }
 }
 
-// ============================================================================
-// renderText40 — 40-column text mode for rows [startRow, endRow)
-// Apple II text screen addressing:
-//   addr = page + (row >> 3) * 40 + (row & 7) * 128 + col
-// ============================================================================
-
-void AppleIIVideo::renderText40(uint16_t page, int startRow, int endRow) {
-    if (!bus_) return;
-    for (int row = startRow; row < endRow; ++row) {
-        for (int col = 0; col < 40; ++col) {
-            const uint16_t addr = page
-                + static_cast<uint16_t>((row >> 3) * 40 + (row & 7) * 128 + col);
-            putChar(col, row, bus_->read(addr));
-        }
-    }
-}
-
-// ============================================================================
-// renderHiRes — monochrome hi-res graphics for rows [startRow, endRow)
-// Each row: 40 bytes × 7 bits = 280 pixels.
-// Addressing: addr = page + (row >> 6)*40 + ((row>>3)&7)*128 + (row&7)*1024 + byte
-// ============================================================================
-
-void AppleIIVideo::renderHiRes(uint16_t page, int startRow, int endRow) {
-    if (!bus_) return;
-    for (int row = startRow; row < endRow; ++row) {
-        const uint16_t rowBase = page
-            + static_cast<uint16_t>((row >> 6) * 40 + ((row >> 3) & 7) * 128 + (row & 7) * 1024);
-        int px = 0;
-        for (int byteIdx = 0; byteIdx < 40; ++byteIdx) {
-            const uint8_t b = bus_->read(rowBase + static_cast<uint16_t>(byteIdx));
-            for (int bit = 0; bit < 7; ++bit, ++px) {
-                const bool lit = (b >> bit) & 1;
-                uint8_t* p = &fb_[(row * WIDTH + px) * 4];
-                p[0] = lit ? kFgR : kBgR;
-                p[1] = lit ? kFgG : kBgG;
-                p[2] = lit ? kFgB : kBgB;
-                p[3] = 0xFF;
-            }
-        }
-    }
-}
-
-// ============================================================================
-// renderFrame
-// ============================================================================
-
-void AppleIIVideo::renderFrame() {
-    const uint16_t textPage  = page2_ ? 0x0800 : 0x0400;
-    const uint16_t hiResPage = page2_ ? 0x4000 : 0x2000;
-
-    if (textMode_) {
-        renderText40(textPage, 0, 24);
-    } else if (hiRes_) {
-        if (mixed_) {
-            renderHiRes (hiResPage, 0,  20);
-            renderText40(textPage,  20, 24);
-        } else {
-            renderHiRes(hiResPage, 0, 24);
-        }
-    } else {
-        // Lo-res: same page as text — render as text for now
-        if (mixed_) {
-            renderText40(textPage, 0,  20);
-            renderText40(textPage, 20, 24);
-        } else {
-            renderText40(textPage, 0, 24);
-        }
-    }
-}
-
-// ============================================================================
-// Panel
-// ============================================================================
-
-void AppleIIVideo::drawPanel(const char* title, bool* open) {
-    ImGui::SetNextWindowSize({ 280.0f, 160.0f }, ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(title, open)) { ImGui::End(); return; }
-
-    if (ImGui::CollapsingHeader("Video Mode", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Text("Mode:   %s", textMode_ ? "Text" : (hiRes_ ? "Hi-Res" : "Lo-Res"));
-        ImGui::Text("Page:   %d", page2_ ? 2 : 1);
-        ImGui::Text("Mixed:  %s", mixed_ ? "Yes" : "No");
-        ImGui::Text("Frame:  %d", frameCount_);
-    }
-
-    ImGui::End();
+void AppleIIVideo::drawPanelContent() {
+    if (!io_) return;
+    const AppleIISwitches& sw = io_->switches();
+    ImGui::Text("Mode     %s%s", sw.text ? (sw.col80 ? "80-column text" : "40-column text")
+                                         : sw.hires ? "Hi-res" : "Lo-res",
+                !sw.text && sw.mixed ? " + text" : "");
+    ImGui::Text("Page     %d", sw.page2 ? 2 : 1);
+    ImGui::Text("Line     %d", line_);
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Monitor");
+    if (ImGui::RadioButton("Colour", monitor_ == Monitor::Colour)) monitor_ = Monitor::Colour;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Green", monitor_ == Monitor::Green))   monitor_ = Monitor::Green;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Amber", monitor_ == Monitor::Amber))   monitor_ = Monitor::Amber;
 }
 
 std::string AppleIIVideo::statusLine() const {
-    std::ostringstream ss;
-    ss << (textMode_ ? "TEXT" : (hiRes_ ? "HIRES" : "LORES"))
-       << "  PAGE" << (page2_ ? 2 : 1)
-       << (mixed_ ? "  MIXED" : "");
-    return ss.str();
+    if (!io_) return "";
+    const AppleIISwitches& sw = io_->switches();
+    return std::string(sw.text ? (sw.col80 ? "TEXT80" : "TEXT40") : sw.hires ? "HIRES" : "LORES")
+         + (sw.page2 ? "  PAGE2" : "  PAGE1") + (sw.mixed ? "  MIXED" : "");
 }

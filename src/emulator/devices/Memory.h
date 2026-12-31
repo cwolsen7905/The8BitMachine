@@ -25,3 +25,18 @@ public:
 private:
     std::array<uint8_t, SIZE> data_{};
 };
+
+// Part of a Memory mapped at its own address. Bus devices are given offsets
+// from the start of their range, so mapping a Memory directly at $A000 would
+// alias its $0000; this adds the base back.
+class RamWindow : public IBusDevice {
+public:
+    RamWindow(Memory& ram, uint16_t base) : ram_(ram), base_(base) {}
+    const char* deviceName() const override { return "RAM"; }
+    void    reset() override {}
+    uint8_t read (uint16_t off) const override { return ram_.read(uint16_t(base_ + off)); }
+    void    write(uint16_t off, uint8_t v) override { ram_.write(uint16_t(base_ + off), v); }
+private:
+    Memory&  ram_;
+    uint16_t base_;
+};

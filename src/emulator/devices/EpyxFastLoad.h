@@ -18,7 +18,7 @@
 //     without such a read, the ROM auto-disables (capacitor charges up).
 //   - IO2 ($DF00–$DFFF) always mirrors the last 256 bytes of the ROM
 //     regardless of the capacitor state.
-//   - Writes to ROML / IO1 / IO2 are ignored.
+//   - Writes to ROML land in the RAM underneath; IO1 / IO2 writes are ignored.
 //
 // Integration:
 //   - Registered on the bus at $8000–$9FFF by Machine::buildC64Preset().
@@ -36,7 +36,12 @@ public:
     void        reset()            override;
     void        clock()            override;
     uint8_t     read(uint16_t offset) const override;
-    void        write(uint16_t, uint8_t) override {}  // writes ignored
+    uint8_t     peek(uint16_t offset) const override;
+    // The cartridge has no write line: stores reach the RAM underneath,
+    // whether or not a cartridge is mounted.
+    void        write(uint16_t offset, uint8_t value) override {
+        if (ram_) ram_->write(static_cast<uint16_t>(0x8000 + offset), value);
+    }
 
     // -----------------------------------------------------------------------
     // Called by C64IOSpace for IO1 ($DE00–$DEFF) and IO2 ($DF00–$DFFF)
@@ -52,11 +57,13 @@ public:
     bool               mount(const std::string& path) override;
     void               eject()          override;
     const std::string& mountError()     const override { return mountError_; }
+    std::vector<std::string> mediaExtensions() const override { return { "bin" }; }
+    const char*        mediaKind()      const override { return "Cartridge"; }
 
     // -----------------------------------------------------------------------
     // IHasPanel
     // -----------------------------------------------------------------------
-    void drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
 
     // Called by Machine::buildC64Preset so disabled-ROM reads fall through to RAM.
     void setRam(Memory* ram) { ram_ = ram; }

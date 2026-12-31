@@ -23,6 +23,12 @@ public:
     virtual uint8_t     read (uint16_t offset) const = 0;
     virtual void        write(uint16_t offset, uint8_t value) = 0;
 
+    // Read for display only: must have no side effects. The disassembler and
+    // memory viewer use this, so looking at a chip never acknowledges its
+    // interrupts or flips a soft switch. Devices whose read() changes state
+    // override it.
+    virtual uint8_t     peek (uint16_t offset) const { return read(offset); }
+
     // One-line status for the Machine Designer / debug panel.
     virtual std::string statusLine() const { return ""; }
 

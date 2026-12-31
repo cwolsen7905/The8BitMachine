@@ -90,7 +90,7 @@ std::vector<uint8_t> D64Image::readFile(int track, int sector) const {
         int nextSector = buf[1];
         if (nextTrack == 0) {
             // Last sector: nextSector holds the number of valid data bytes (1-based).
-            int count = nextSector - 1;
+            const int count = std::max(0, nextSector - 1);
             out.insert(out.end(), buf + 2, buf + 2 + count);
         } else {
             out.insert(out.end(), buf + 2, buf + 256);
@@ -111,8 +111,10 @@ void D64Image::parseDirectory() {
     uint8_t buf[256];
 
     // Directory starts at track 18, sector 1 (sector 0 is the BAM).
+    // A damaged or copy-protected disk can link the directory into a loop, so
+    // stop after more sectors than track 18 has.
     int t = 18, s = 1;
-    while (t != 0) {
+    for (int n = 0; t != 0 && n < 19; ++n) {
         if (!readSector(t, s, buf)) break;
         // Each sector contains 8 directory entries of 32 bytes each.
         for (int e = 0; e < 8; ++e) {

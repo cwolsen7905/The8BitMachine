@@ -15,6 +15,8 @@ CPUZ80::CPUZ80() {
 
 void CPUZ80::setPortHandlers(std::function<uint8_t(uint16_t)>       rd,
                               std::function<void(uint16_t, uint8_t)> wr) {
+    if (!rd) rd = [](uint16_t) -> uint8_t { return 0xFF; };
+    if (!wr) wr = [](uint16_t, uint8_t) {};
     portRead_  = rd;
     portWrite_ = wr;
 }

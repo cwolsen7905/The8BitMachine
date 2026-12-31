@@ -86,7 +86,7 @@ public:
     void        write(uint16_t offset, uint8_t value) override;
 
     // IHasPanel
-    void        drawPanel(const char* title, bool* open) override;
+    void drawPanelContent() override;
     std::string statusLine() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         std::ostringstream s;
@@ -171,6 +171,7 @@ private:
     std::atomic<uint8_t> osc3Out_{0};
     std::atomic<uint8_t> env3Out_{0};
 
+    std::atomic<bool> resetVoices_{true};   // set by reset(), done by generateSamples()
     mutable std::mutex mutex_;  // protects regs_[], mutedVoice_[] and model_
     bool mutedVoice_[3] = {};
 
