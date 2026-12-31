@@ -7,7 +7,7 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 
 ---
 
-## [0.36.0] - Unreleased
+## [0.36.0] - 2026-12-30
 
 ### Added
 - **Three more machines**: Commodore VIC-20, Commodore PET (BASIC 2 or 4) and Apple II+
