@@ -10,6 +10,7 @@ void DiskII::reset() {
     halfTrack_ = 0;
     lastPhase_ = -1;
     motorOn_   = false;
+    spinDown_  = 0;
     q6_        = false;
     q7_        = false;
     nibPos_    = 0;
@@ -44,8 +45,8 @@ void DiskII::activateSwitch(uint16_t offset) const {
         case 0x07: stepMotor(3); break;
         case 0x00: case 0x02: case 0x04: case 0x06: break; // phase off — no step needed
 
-        case 0x08: motorOn_ = false; break;
-        case 0x09: motorOn_ = true;  break;
+        case 0x08: if (motorOn_ && spinDown_ == 0) spinDown_ = kSpinDownCycles; break;
+        case 0x09: motorOn_ = true; spinDown_ = 0; break;
 
         // Drive select — only drive 1 supported; drive 2 effectively disables reading
         case 0x0A: break;  // drive 1 selected (default)
@@ -81,6 +82,10 @@ uint8_t DiskII::read(uint16_t offset) const {
 // ---------------------------------------------------------------------------
 void DiskII::write(uint16_t offset, uint8_t /*val*/) {
     activateSwitch(offset);
+}
+
+void DiskII::clock() {
+    if (spinDown_ > 0 && --spinDown_ == 0) motorOn_ = false;
 }
 
 // ---------------------------------------------------------------------------

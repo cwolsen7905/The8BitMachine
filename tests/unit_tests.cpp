@@ -376,6 +376,18 @@ static void testDiskII() {
         seen[sec] = true; ++good;
     }
     CHECK_EQ(good, 16);
+
+    // Switched off, the disk turns for about another second, unless it is
+    // switched on again. DOS waits a second per sector if it finds it stopped.
+    d.read(0x08);
+    for (int i = 0; i < 500'000; ++i) d.clock();
+    CHECK(d.activity()); CHECK(find(0x96));
+    d.read(0x09);
+    for (int i = 0; i < 1'500'000; ++i) d.clock();
+    CHECK(d.activity());
+    d.read(0x08);
+    for (int i = 0; i < 1'500'000; ++i) d.clock();
+    CHECK(!d.activity());
 }
 
 // ---------------------------------------------------------------------------

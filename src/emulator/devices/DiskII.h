@@ -27,6 +27,7 @@ public:
     uint8_t read (uint16_t offset) const         override;
     uint8_t peek (uint16_t) const                override { return 0xFF; }
     void    write(uint16_t offset, uint8_t val)  override;
+    void    clock()                              override;
 
     // IPeripheral
     const char*        peripheralName()  const override { return "Disk II"; }
@@ -52,7 +53,12 @@ private:
     // -----------------------------------------------------------------------
     // Controller state
     // -----------------------------------------------------------------------
-    mutable bool motorOn_  = false;
+    // The controller keeps the drive turning for about a second after software
+    // switches it off. DOS relies on that: finding the disk stopped, it waits
+    // a full second before the next sector.
+    static constexpr int kSpinDownCycles = 1'022'727;
+    mutable bool motorOn_  = false;   // turning, including the spin-down
+    mutable int  spinDown_ = 0;       // cycles left once switched off
     mutable bool q6_       = false;   // Q6 latch
     mutable bool q7_       = false;   // Q7 latch (false=read, true=write)
 

@@ -51,6 +51,7 @@ Releases are tagged on the `main` branch; active development happens on `dev`.
 - **C64: a missing file loaded the first program on the disk** instead of reporting an error; `LOAD"$",8` now lists the directory
 - **Interrupts**: IRQ is now a level and NMI an edge, as on the real chips
 - **Apple: no disk could load**, because of errors in the disk encoding table
+- **Apple: DOS 3.3 disks took a second to load each sector.** The drive now keeps turning for a second after it is switched off, as the real one does
 - **Spectrum** ran at the wrong speed
 - **Designer: removing a chip could freeze or crash the app** when the chip was holding the CPU or another part still used it
 - **A damaged config or session file ended the app**; it now reports the problem
